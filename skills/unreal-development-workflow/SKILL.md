@@ -92,6 +92,9 @@ description: Unreal 项目开发的执行哲学、验证纪律与框架边界判
 - **全项目头文件名必须唯一——UHT 硬门槛，与模块无关（2026-09-21 TCS Task 5 编译实证）**：两个不同模块各有一个 `TcsEntityQuery.h`（TcsEffect 的契约头 + TcsIntegration 的实现头）时，UHT 直接报
   `Two headers with the same name is not allowed. 'A\Entity\TcsEntityQuery.h' conflicts with 'B\Host\TcsEntityQuery.h'`，**编译在 UHT 阶段即失败**（不是 include 路径歧义、不是链接问题——是 UHT 的全局头名注册表去重）。实践结论：跨模块"契约头 vs 实现头"的命名方案必须**文件名也不同**（本仓定为契约 `TcsEntityQuery.h` / 实现 `TcsPieEntityQuery.h`），不能靠"同名不同目录"规避。同理适用于 UCLASS 类名（`UTcsEntityQuery` 被 UINTERFACE 的 U 类占用 → 实现类必须改名）。
 
+- **UHT 按"去前缀后的引擎名"判重：`U` 类与 `F` 结构体同名即冲突（2026-10-04 TCS Task 2.5 编译实证）**：给 Def 资产类起名 `UTcsEffectTriggerDef`，而同模块已有数据 struct `FTcsEffectTriggerDef` 时，UHT 直接报
+  `Error: Class 'UTcsEffectTriggerDef' shares engine name 'TcsEffectTriggerDef' with struct 'FTcsEffectTriggerDef'`，**UHT 阶段失败（不是编译期）**。它与上一条"头文件名唯一"是**两条独立门槛**——同名不同前缀的类/结构体照样撞。**判据**：新反射类型名去掉 `U`/`A`/`F`/`E`/`I`/`T` 前缀后，是否与**任何已存在的反射类型**同名。**处置优先级**：①给更"外围"的那个改名（资产载体加 `Asset` 后缀，本仓 `UTcsEffectTriggerDefAsset`；数据侧可用更长的名字，引擎先例 `FTcsAttrModOperandDef`）；②**MUST NOT** 反过来改名**已交付的公开类型**（会被规格/资产/装置共同引用，回归面最大）。配套约定：Def 资产命名标准默认 `<Family>Def`，但该名字被同族数据类型占用时资产类加 `Asset` 后缀（本仓已写入 `openspec/project.md`）。
+
 - **`UPrimaryDataAsset` 子类持"非 BlueprintType 结构体"字段时不能加 `BlueprintReadOnly`**（2026-09-21 TCS Task 5 编译实证）：`UCLASS(BlueprintType)` 上的 `BlueprintReadOnly` 属性要求其类型可蓝图化，UHT 报
   `Type 'FTcsEffectChain' is not supported by blueprint. Class: UTcsEffectChainDef Property: Chain`（`UhtClass.cs:2203-2210` 同款）。**修法是去掉该属性的 `BlueprintReadOnly`，保留 `EditAnywhere`**——细节面板可编辑性只看 `CPF_Edit`，与 BlueprintType 无关（见上一条 2026-09-20 核实），故策划侧零损失；给下游结构补 `BlueprintType` 反而是更重的改动（会影响该结构全部消费方）。
 
