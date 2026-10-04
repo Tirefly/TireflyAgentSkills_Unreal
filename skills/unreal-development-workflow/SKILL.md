@@ -101,6 +101,8 @@ description: Unreal 项目开发的执行哲学、验证纪律与框架边界判
 
 - **运行时注册组件会触发 `BeginPlay`——前提是"所属 Actor 已开始 BeginPlay"（2026-09-21 源码核实）**：`UActorComponent::RegisterComponentWithWorld` 在"游戏世界 + 有 Owner"分支转 `AActor::HandleRegisterComponentWithWorld`（`ActorComponent.cpp:2052`），后者判 `HasActorBegunPlay() || IsActorBeginningPlay()`（`Actor.cpp:6429`）为真才调 `Component->BeginPlay()`（`:6449`）。故装置/宿主在 PIE 运行期 `NewObject` + `AddInstanceComponent` + `RegisterComponent` 的组件**会正常走注册路径**（可用来做装置夹具）；但若在 Actor 尚未 BeginPlay 前注册，则 BeginPlay 推迟到 Actor 自己的时机——装置里"注册后立刻断言句柄有效"的写法只在世界已开跑时成立。
 
+- **跨模块用类型 MUST 自己声明依赖——传递依赖只给头文件路径、不给导入库**（2026-10-04 TCS R5 Task 1 链接实证）：宿主模块 `TcsDev` include 并用 `TcsState` 的 `UTcsBuffDefAsset`（`StaticClass()->GetClassPathName()` + `IsDataValid`）时，只靠 `TcsIntegration → TcsState` 的 public 依赖**能编译过**（UBT 把传递依赖的 Public 目录加进了 include 路径），但**链接期失败**：`LNK2019: unresolved external symbol Z_Construct_UClass_UTcsBuffDefAsset` + `LNK1120`（UHT 生成物的符号在 TcsState 的导入库里，而该库没被链进来）。**判据**：`#include "<模块>/…"` 能过 ≠ 依赖已声明——**凡直接使用某模块的类型（尤其取 `StaticClass()` / 任何反射符号）者，MUST 在自己的 `Build.cs` 里写上该模块**。**排查线索**：LNK2019 指向 `Z_Construct_UClass_*` / `Z_Construct_UScriptStruct_*` 这类 UHT 符号、而编译无误时，第一反应是"缺一条模块依赖"，不是"导出宏没加"——导出宏缺失的症状同样是 LNK2019，但那是**本模块自己**的类型没带宏（见上文两条），此处是**别人的模块压根没链**。
+
 ## 个人 Harness 纪律（本技能是 Unreal 任务的必经加载位，故在此复述）
 
 条款本体住 `~/.agents/AGENTS.md`「个人 Harness 工作流」，但**该文件不在会话自动注入路径上**（2026-09-16 实证：连续三度漏调 `harness-router`、漏做回答后判定）——故由本技能在场提醒：
