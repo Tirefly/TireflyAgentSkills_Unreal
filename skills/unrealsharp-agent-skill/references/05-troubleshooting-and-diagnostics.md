@@ -329,6 +329,159 @@ UE 为它生成的**类**才是那个 `UClass`，且带 **`_C`** 后缀 ⇒ 按 
 **实测记录（2026-10-03）**：某观测装置首跑即因此失败（`未找到驱动类`）；加了三路并集 + 自曝候选后，下一轮日志直接打出
 `驱动类解析为 TcsDevGcProbeDriver_C（候选 2 个）`——一次失败定位根因，未再猜第二轮。
 
+### 案例 6：**新增 C++ 模块后 glue 不产出，且全程零报错**——stamp 判断恒真，glue 解决方案永不重生成
+
+**症状**（2026-10-14 实测，排查代价最高的一例——**所有环节都不报错**）：
+
+- 给工程**新增了一个 C++ 模块**（模块里带 `UCLASS`），编译通过；
+- UHT 阶段**确实跑过** glue 构建（`Binaries/Managed/net10.0/GlueCode.LoadOrder.json` 时间戳会更新）；
+- 但 `Binaries/Managed/net10.0/` 下**始终缺该模块的 `*.dll`**；
+- 于是引用该模块基类的用户 C# 工程编译报 `CS0234` / `CS0246`（找不到命名空间/类型）；
+- **没有任何一条日志说"缺了哪个项目"**。
+
+**根因**：`Build/Scripts/BuildCommands/BuildUserGlue.cs` 的 `IsSolutionStampSame`：
+
+```csharp
+return glueProjectPaths.ToList().SequenceEqual(glueProjectPaths);   // ← 拿自己和自己比
+```
+
+**它把 `glueProjectPaths` 与自身比较**（应为"与 stamp 里记录的上次项目列表"比）⇒ **恒为 true** ⇒
+只要 `UnrealSharpSolutionStamp.json` 存在，`GenerateSolution` 就被跳过 ⇒
+`Intermediate/UnrealSharp/Build/<Target>/UnrealSharpGlue.sln` **永不重新生成** ⇒
+新模块的 glue csproj 虽已生成（在 `Intermediate/UnrealSharp/UHT/<Target>/<Module>/`），
+但**不在解决方案里**，构建自然不产出它的 dll。既有模块不受影响，所以症状只在"新增模块"时出现。
+
+**判据（定位它）**：比对两个时间戳，这是最快的判别法——
+
+| 文件 | 若出现此情况 |
+|---|---|
+| `Intermediate/UnrealSharp/Build/<Target>/UnrealSharpSolutionStamp.json` | **较新**（本轮 glue 构建跑过） |
+| `Intermediate/UnrealSharp/Build/<Target>/UnrealSharpGlue.sln` | **较旧**，且 grep 它**不含新模块的 csproj** |
+
+两者时间戳不一致 + sln 缺项 ⇒ 即本案例。
+
+**修法**：删掉那份陈旧 sln 与 stamp，强制重生成：
+
+```powershell
+Remove-Item "<Project>\Intermediate\UnrealSharp\Build\<Target>\UnrealSharpGlue.sln",
+            "<Project>\Intermediate\UnrealSharp\Build\<Target>\UnrealSharpSolutionStamp.json" -Force
+# 然后任意触发一次 UHT（改一个反射声明所在的头文件，或跑一次 Editor 目标构建）
+```
+
+**实测记录（2026-10-14）**：删掉两份文件重编后，`UnrealSharpGlue.sln` 时间戳刷新且新含该模块项目，
+对应 `*.dll` 立即产出（`Emitting assembly load order 'GlueCode' for assemblies: …`）。
+**注意**：`Intermediate/` 是生成物目录（本 Skill 的工作规则禁止手改其内容）——
+**删除陈旧生成物以触发重建**不属"修改生成物"，是标准处置；但**不要**手工编辑 sln 内容。
+
+### 案例 7：**无头 / 独立 PIE 下编辑器不构建用户 C# 代码**——`BuildUserSolution` 被主动跳过
+
+**症状**（2026-10-14 实测）：用 `-unattended`（或 `-game`）无头启动编辑器，期望它像交互式启动那样
+自动构建用户 C# 代码，结果 **`Binaries/Managed/` 下始终没有用户程序集**，且**不报错**。
+日志里还可能看到 `LogUnrealSharp: Error: Property generator is not initialized`（与本条无关的另一现象）。
+
+**根因**：`Source/UnrealSharpUtilities/Private/CSDotnetUtilties.cpp` 的 `BuildUserSolution()`：
+
+```cpp
+bool UnrealSharp::DotNetUtilities::BuildUserSolution()
+{
+    TArray<FString> ProjectPaths;
+    Project::GetAllProjectPaths(ProjectPaths);
+    if (ProjectPaths.IsEmpty()) { return true; }
+
+    // ★ 这两条直接 return true —— 即"当作构建成功"，实际什么都没做
+    if (FCSUnrealSharpUtils::IsStandalonePIE() || FApp::IsUnattended())
+    {
+        return true;
+    }
+
+    return Build::BuildUserSolution(Dialogs::MakeOkCancelDialogOnError());
+}
+```
+
+其中 `IsStandalonePIE()` = `!GIsEditor`（`WITH_EDITOR` 下）。**两个条件是独立的**，
+所以"`-game` 无头"和"`-unattended` 编辑器"**都**落在跳过分支里 ⇒
+**不要指望无头启动编辑器会构建用户代码**（这是设计行为，不是故障）。
+
+**修法（无头/CI 场景的正确姿势）**：手动跑 UAT 的 `BuildUserSolution`，
+**且 MUST 带 `-ScriptsForProject=<uproject>`**：
+
+```powershell
+& "<Engine>\Engine\Build\BatchFiles\RunUAT.bat" BuildUserSolution `
+  -project="<Project>.uproject" `
+  -ScriptsForProject="<Project>.uproject" `
+  -TargetConfiguration=Development `
+  -OutputPath="<Project>\Binaries\Managed\net10.0"
+```
+
+- **`-ScriptsForProject` 不能省**：不带它时 UAT 不会加载 UnrealSharp 的脚本模块，
+  报 `Failed to find command BuildUserSolution`（这条报错**具有误导性**——命令是存在的，是脚本没加载）。
+- 成功时会打印：
+  `Emitting assembly load order 'UserCode' for assemblies: <...>`，
+  且产物落在 `-OutputPath` 指向的 `Binaries/Managed/<tfm>/`。
+- 与 `references/02-build-generation-and-hot-reload.md`「推荐命令」节里**启动阶段**的
+  `-ScriptDir` 写法互补：`-ScriptDir` 是"显式指定脚本目录"，`-ScriptsForProject` 是"按工程加载"，
+  两条都能让 UAT 发现 `UnrealSharp.Automation`；无头手工构建时用后者更省事。
+
+**判据（判断我该走哪条）**：启动流程**是**交互式编辑器 ⇒ 自动构建会发生，不必手动跑；
+**无头 / CI / 我只要构建产物** ⇒ MUST 手动跑上面这条命令。
+
+### 案例 8：**`StaticLoadClass<T>` 加载「C# 类的蓝图子类」必然失败**——它拿骨架类做基类校验
+
+**症状**（2026-10-16 实测）：C# 定义了 Actor 类（`ATbnsDevUnitActor`），为其建了蓝图子类（配 Mesh），
+用 `StaticLoadClass<ATbnsDevUnitActor>(蓝图类路径)` 加载 ⇒ 抛 `InvalidOperationException`，
+而引擎在日志里已给出更具体的一句 **Warning**：
+
+```
+BlueprintGeneratedClass /Game/X/BP_Unit.BP_Unit_C is not a child class of
+CSSkeletonClass /Script/<Assembly>.SKEL_TbnsDevUnitActor_C
+```
+
+**极易误判**：看到「is not a child class」会第一反应去查**蓝图自己的 ParentClass**——
+但本例用户确认蓝图 ParentClass 正确无误 ⇒ **真因在加载 API 一侧，不在资产**。
+
+**根因（引擎源码级）**：
+
+1. UnrealSharp 的 `StaticLoadClass<T>`（`UnrealSharp/Extensions/CoreUObject/Object.cs`）内部先取
+   `basePtr = NativeReflectionHelper.GetNativeField<T>()`——对 **C# 定义的类型**，这拿到的是
+   **`SKEL_` 骨架类**（C# 类的反射占位）；
+2. 它把该指针作为**期望基类**传给引擎 `StaticLoadClass`；
+3. 引擎 `UObjectGlobals.cpp` 的校验是：
+   ```cpp
+   UClass* Class = LoadObject<UClass>(InOuter, InName, ...);
+   if (Class && !Class->IsChildOf(BaseClass)) { Class = NULL; }   // ← 判否即返回 null
+   ```
+4. 而**蓝图子类的父类链是「真实类」，不经过 `SKEL_` 骨架类** ⇒ `IsChildOf` 判否 ⇒ 返回 null。
+
+⇒ **`StaticLoadClass<T>` 只适合加载 C# 类本身，不适合加载它的蓝图子类。**
+
+**修法：改由 C++ 侧加载，再把「类引用」注入 C#**（即「C++ 加载、C# 使用」）：
+
+```cpp
+// C++ 侧：用 AActor 做期望基类——蓝图类是它子类，必然通过校验
+UClass* UnitClass = StaticLoadClass(AActor::StaticClass(), nullptr, *ClassPath);
+// 判有效后写入驱动对象的 UPROPERTY（TSubclassOf<AActor>）传给 C#
+OutDriver->UnitActorClass = UnitClass;
+```
+
+```csharp
+// C# 侧：不再自己加载，直接用注入的类（TSubclassOf 是结构体，用 IsValid 判有效）
+if (!UnitActorClass.IsValid) return default;
+return UnitActorClass.As<ATbnsDevUnitActor>();
+```
+
+**两条附带纪律**（同一场景实测踩到）：
+
+1. **类路径 MUST 为 `<包路径>.<类名>`**：`/Game/X/BP_Unit` 是**资产路径不是类路径**；
+   蓝图类名 = 资产名 + `_C` ⇒ `/Game/X/BP_Unit.BP_Unit_C`。
+2. **回退 MUST 同时恢复「推进来源」**：若加载失败时只把「用真实 Actor」的标志关掉、
+   却忘了恢复「纯逻辑模式」，代理会**没有任何东西推进它** ⇒ 看门狗超时 ⇒ `MS_Stuck`、
+   场景从全绿掉到失败（实测 8/8 → **4/8**，且症状看起来像被测插件缺陷）。
+   判据：**回退要按「实际可用性」判定，而不是按「用户有没有传参数」**。
+
+**判据一句话**：**日志里 `SKEL_` 出现在基类校验报错里 ⇒ 加载 API 选错了，别去改蓝图。**
+
+**相关写法**：C# 类实现该接口时的方法形态（`BlueprintNativeEvent` 的「两半」写法）见
+[03-csharp-authoring-patterns.md](./03-csharp-authoring-patterns.md) 的 `UInterface` 节。
 ## 哪些日志是非阻塞的
 
 下面这些信息不一定等于失败：

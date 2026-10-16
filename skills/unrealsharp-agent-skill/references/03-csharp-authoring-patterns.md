@@ -14,9 +14,9 @@
 - C++ 宏与 C# Attribute 的对应关系
 - 硬性要求与 Analyzer 规则
 - 推荐编码规范
-- 类型声明规范：UClass / UStruct / UEnum / UInterface
+- 类型声明规范：UClass / UStruct / UEnum / UInterface（含 **实现 `BlueprintNativeEvent` 接口方法的「两半」写法**、**结构体字段名以 glue 产物为准**，见 UInterface 节）
 - 属性声明规范：UProperty
-- 函数声明规范：UFunction
+- 函数声明规范：UFunction（含 **事件订阅/定时器回调 MUST 标 `[UFunction]`**，见该节末）
 - 参数与“UPARAM 等价物”
 - 元数据写法与选择策略
 - 典型代码形状
@@ -201,6 +201,45 @@ public enum EMyState : byte { Idle, Running }
 - 使用 `[UInterface]` 暴露接口，命名必须使用 `I` 前缀。
 - **必须写成 `partial interface`**（生成器发的是 `public partial interface I...`）。
 - 如果接口不允许 Blueprint 实现，可设 `CannotImplementInterfaceInBlueprint = true`（该设置既是特性字段，也有同名元数据）。
+#### ★ 实现 `BlueprintNativeEvent` 接口方法 MUST 写「两半」（2026-10-16 实测）
+
+C# 类实现 UE 接口（`class X : AActor, IMyInterface`）时，接口方法在 glue 里标的是
+`[UFunction(FunctionFlags.BlueprintEvent), GeneratedFunction("GetXxx")]`。实现这个接口**不是**简单写一个同名方法——
+**MUST 同时提供两半**，漏任一半都直接编译失败：
+
+```csharp
+// ① 补「定义声明」——生成器发的是 `partial`，等实现方补齐
+public partial int GetNavTeamId();
+
+// ② 补「实现体」——生成器声明了 `GetNavTeamId_Implementation()`，等实现方给体
+public partial int GetNavTeamId_Implementation() => NavTeamId;
+```
+
+漏第 ① 半 ⇒ `CS0759 没有为分部方法 GetNavTeamId() 的实现声明找到定义声明`；
+漏第 ② 半 ⇒ `CS8795 分部方法 GetNavTeamId_Implementation() 必须具有实现部分，因为它具有可访问性修饰符`。
+两个错误会**同时出现**（生成器为同一方法发了 `Xxx` 与 `Xxx_Implementation` 两份 partial），别误以为要写两个不同方法。
+
+- **实现方法 MUST NOT 再标 `[UFunction]`**：接口里已定义，分析器 `US0012` 会报
+  `Method '...' in class '...' should not have a UFunction attribute because it is already defined in the interface`。
+
+> **为什么是这个形态**：生成器（`UnrealSharp.GlueGenerator` 的 `UnrealFunctionBase.ExportInvokeMethod`）按
+> `NeedsImplementationFunction` 分派——为真时它生成的调用是 `Xxx_Implementation()`，即**把「接口声明」与「实现体」拆成两个 partial**。
+>
+> **同一机制的另一场合**：类**自己声明**的 `BlueprintEvent` 函数（非接口继承）也是这个形态，
+> 见「函数声明规范：UFunction」的推荐做法节。两处是**同一机制的不同场景**，不是两条独立规则。
+
+#### 结构体字段名以 **glue 产物**为准，别按 C++ 名猜
+
+同一实体的 C++ 字段名与 C# 侧名字**可能不同**，且 `b` 前缀会被去掉：
+
+| C++ (`UPROPERTY`) | C# (glue) |
+|---|---|
+| `bool bHasReservation` | `HasReservation`（**去 `b` 前缀**） |
+| `int32 RectWidth` | `RectWidth`（同） |
+
+还有**构造参数名**差异：`FTbnsFootprint` 的 C# 构造是 `(Type, Radius, RectWidth, RectHeight, CustomCellOffsets)`——
+凭直觉写 `SizeX/SizeY` 会报 `CS1739 最佳重载没有名为 SizeX 的参数`。
+**判据**：字段名有疑问时直接读 `Intermediate/UnrealSharp/UHT/<TargetType>/<Module>/*.generated.cs`（唯一真相），别猜。
 
 ## 属性声明规范：UProperty
 
@@ -285,7 +324,7 @@ public bool CallInEditor = false;
 
 - Blueprint API 先保证签名清晰，再考虑节点体验优化。
 - BlueprintEvent 只承担稳定的 override 契约，不要把动态返回类型技巧直接压在它身上。
-- `BlueprintEvent` 函数需要拆成两半：`partial` 声明 + `_Implementation` 实现体。
+- `BlueprintEvent` 函数需要拆成两半：`partial` 声明 + `_Implementation` 实现体。**同一规则也适用于「C# 类实现 UE 接口」的情形**——完整说明、报错码与机制见上文 `UInterface` 节的「实现 `BlueprintNativeEvent` 接口方法 MUST 写「两半」」。
 - 如果要做更友好的 Blueprint 节点行为，用包装的 `BlueprintCallable` 函数承接。
 
 ```csharp
@@ -298,6 +337,60 @@ public partial void OnIsPickedUpChanged_Implementation(bool bIsPickedUp)
     SetActorHiddenInGame(bIsPickedUp);
 }
 ```
+
+### ★ 事件订阅与定时器的回调 MUST 标 `[UFunction]`
+
+**这是最容易静默踩空的一条**：给原生多播委托订阅回调（`delegate += Handler`）时，
+**handler 必须是 `[UFunction]` 标注的方法**——普通 C# 方法、lambda、局部函数**都不行**。
+
+**根因**（`Managed/UnrealSharp/UnrealSharp/MulticastDelegate.cs`）：
+
+```csharp
+public override void Add(TDelegate handler)
+{
+    if (handler.Target is not UObject targetObject) { throw ...; }
+    // ★ 按"反射方法名"在 UClass 上找函数 —— 普通 C# 方法不在反射面里
+    Bind_FMulticastDelegateProperty.CallAddDelegate(_nativeProperty, _nativeDelegate,
+        targetObject.NativeObject, handler.Method.Name);
+}
+```
+
+即它要的是**UClass 上有同名 `UFunction`**。同一个机关也在定时器上：
+`SystemLibrary.SetTimer(Action action, ...)` 内部同样走 `CallSetTimer(owner, action.Method.Name, ...)`。
+
+**症状（为什么危险）**：绑定失败**不抛异常、不中断流程**，只在日志里留一行：
+`LogUnrealSharp: Warning: Failed to bind function <方法名> on target <类名>`。
+于是**回调永远不触发**——表现是"事件计数恒为 0 / 定时器不动"，
+很容易被误判成"上游没发事件"或"逻辑没跑"，而去查一个不存在的问题。
+
+**写法**：
+
+```csharp
+// ✅ 订阅
+nav.OnAttackPositionReached += OnReached;      // UnrealSharp 用 + / - 运算符（也有 Add/Remove，文档推荐运算符）
+SystemLibrary.SetTimer(DriveTick, 0.03f, true);   // 回调同样是命名方法
+
+[UFunction]
+private void OnReached(FTbnsAttackPositionReachedPayload payload) => reachedCount++;
+
+[UFunction]
+private void DriveTick() { /* ... */ }
+
+// ❌ 这些都会静默绑不上
+// nav.OnAttackPositionReached += p => reachedCount++;
+// SystemLibrary.SetTimer(() => { ... }, 0.03f, true);
+```
+
+**实测记录（2026-10-14）**：某验证装置的五个事件回调起初是普通 `private void`，
+日志出现五条 `Failed to bind function OnReached / OnCellChanged / OnUnreachable …`，
+事件计数全为 0；加 `[UFunction]` 后回调立即生效（读数从"格变更 0"变为"格变更 18"）。
+
+**顺带两条相关事实**：
+
+- `US0001` analyzer 明确禁止把 `[UFunction]` 标在**静态 lambda** 上（没有 UObject 实例可承载）；
+- 定时器**回调无法从 C# 侧取消**：`SystemLibrary` 只导出了 `SetTimer`，
+  **没有** `ClearAndInvalidateTimerHandle` / `K2_ClearTimerHandle` 之类的清理面。
+  需要"停表"时只能让回调自己判一个 `bool` 标志空转（或改由 C++ 侧持句柄清理）。
 
 ## 参数与“UPARAM 等价物”
 

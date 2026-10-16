@@ -289,6 +289,16 @@ dotnet build "[ProjectPath]\Plugins\[PluginName]\Intermediate\UnrealSharp\UHT\Ed
 
 > 旧版那种 `dotnet "...\UnrealSharpBuildTool.dll" --Action BuildEmitLoadOrder --ProjectDirectory ... --PluginDirectory ...` 的写法**已经失效**，该 DLL 不再存在。
 
+> ⚠️ **无头 / CI 场景必读（2026-10-14 实测）**：**编辑器在无头模式下不会构建用户 C# 代码**——
+> `CSDotnetUtilties.cpp` 的 `BuildUserSolution()` 在 `IsStandalonePIE()`（即 `!GIsEditor`）或
+> `FApp::IsUnattended()` 时**直接 `return true` 跳过**（两个条件独立 ⇒ `-game` 与 `-unattended` 都中）。
+> 所以"启动一次编辑器/游戏就把 C# 编好了"**只在交互式编辑器下成立**。
+> 无头构建 MUST 手动跑本节第 3 条的 UAT 命令；
+> 若不想显式给 `-ScriptDir`，用 **`-ScriptsForProject="<Project>.uproject"`** 亦可让 UAT 发现
+> `UnrealSharp.Automation`（**不带它**会报 `Failed to find command BuildUserSolution`——命令其实存在，
+> 是脚本模块没加载，**该报错具有误导性**）。
+> 另有一个更隐蔽的坑见 `05-troubleshooting-and-diagnostics.md`「案例 6」（新增模块后 glue 静默不产出）。
+
 ## 不推荐做法
 
 官方 Quickstart 明确提醒：
