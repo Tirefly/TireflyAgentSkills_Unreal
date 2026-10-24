@@ -1,6 +1,6 @@
 ---
 name: unreal-development-workflow
-description: Unreal 项目开发的执行哲学、验证纪律与框架边界判据（Tirefly 用户规范）。任何 Unreal 玩法/系统/插件/编辑器工具/UnrealSharp 开发任务开始时使用：默认禁止 TDD，直接实现加编译/构建验证，编辑器自动化不可用时标注人工验证点，不因流程需求发明自动化测试。设计或审查可复用插件/框架的 API、Def 字段、内置策略、默认值、宿主扩展点时亦 MUST 使用——承载四条边界判据（形状层/内容层分层、字段粒度检查点、取值归属优先于有无消费者、第三态「契约默认」双条件）与主判据"凡是需要宿主词汇的内置策略，框架一律不提供"，以及插件边界审计的产出要求（不许删名单）。framework boundary, plugin vs host, reusable plugin design, built-in strategy, default value, contract default, 框架零默认, 内置策略边界。
+description: Unreal 项目开发的执行哲学、验证纪律与框架边界判据（Tirefly 用户规范）。任何 Unreal 玩法/系统/插件/编辑器工具/UnrealSharp 开发任务开始时使用：默认禁止 TDD，直接实现加编译/构建验证，编辑器自动化不可用时标注人工验证点，不因流程需求发明自动化测试。**★ 硬禁令：除 AutomationTest 与 CommandletTest 外，任何测试 MUST NOT 用无头执行（`UnrealEditor-Cmd -game/-unattended/-nullrhi/-ExecCmds` 一律禁止），要测就 PIE 测**（headless 测试 / 无头跑测 / 命令行跑验收 / 无头取读数 / headless test / PIE acceptance）。设计或审查可复用插件/框架的 API、Def 字段、内置策略、默认值、宿主扩展点时亦 MUST 使用——承载四条边界判据（形状层/内容层分层、字段粒度检查点、取值归属优先于有无消费者、第三态「契约默认」双条件）与主判据"凡是需要宿主词汇的内置策略，框架一律不提供"，以及插件边界审计的产出要求（不许删名单）。framework boundary, plugin vs host, reusable plugin design, built-in strategy, default value, contract default, 框架零默认, 内置策略边界。
 ---
 
 # Unreal 开发工作流（Tirefly 规范）
@@ -14,28 +14,70 @@ description: Unreal 项目开发的执行哲学、验证纪律与框架边界判
 - 编辑器自动化不可用时：明确标注人工验证点，不强行测试先行循环。
 - 自动化测试仅在用户明确要求、或既有项目已要求对进行中变更做特定测试更新时添加。
 
-### ★ 无头绿不构成验收——无头通过后 MUST 再跑 PIE（硬门禁，2026-10-15 用户立）
+### ★ 无头执行绝对禁止——只有 PIE 能测（硬门禁，2026-10-24 用户立，推翻 2026-10-15 旧条款）
 
-> **条款**：凡以「测试通过」为完成条件的 Unreal 任务，**无头（`UnrealEditor-Cmd -game`）通过 MUST NOT 被当作验收完成**；
-> **PIE 未跑 ⇒ 该任务 MUST NOT 标记完成**。强度与「双配置编译 0/0」同级——是**完成条件**，不是建议。
+> **条款（禁止式，不是提醒）**：**除了 `AutomationTest` 与 `CommandletTest` 这两类之外，
+> 任何测试都 MUST NOT 用无头方式执行。要测，就 PIE 测。**
+>
+> - **MUST NOT** 用 `UnrealEditor-Cmd.exe -game` / `-unattended` / `-nullrhi` / `-ExecCmds` 之类跑任何验收、
+>   探针、控制台命令、资产生成、预览打印；
+> - **MUST NOT** 为了"先拿个快读数"而跑无头——**没有"先跑无头再跑 PIE"这种顺序**（见下"本条款推翻什么"）；
+> - 唯一的两个例外是 **`AutomationTest` 框架**与 **`CommandletTest`**（`UCommandlet` 派生），
+>   它们本就为无头设计，**不在此禁令范围内**；
+> - 无法跑 PIE（编辑器起不来 / MCP 断开 / 无 PIE 世界）时：**MUST 如实登记「PIE 未取」并写原因**，
+>   该任务 **MUST NOT** 标记完成——**留痕不等于豁免，也不构成"那我改跑无头"的理由**。
 
-**为什么是硬门禁**：两条路线的**覆盖面不同，且差异是双向的**——不是"PIE 更严格"，而是**各有对方完全看不到的面**：
+#### 本条款推翻什么（MUST 知道被推翻的旧文，否则会照着旧文再犯）
 
-| 方向 | 形态 | 实测依据（2026-10-15 TCS `PLN-REFACTOR-1` Task 6） |
+| 2026-10-15 旧条款 | 2026-10-24 现行 |
+|---|---|
+| 标题「无头绿不构成验收」——**隐含允许**跑无头，只是"不算验收" | **禁止跑**：无头连"过程读数"都不允许产出 |
+| 「**顺序**：先跑无头（快、可脚本化、便于多轮复现），**再跑 PIE**」 | **该顺序已被删除**。无头不是"跑过但不算数"，是"不许跑" |
+| 「两者**都要**，不是二选一」 | **只要 PIE**。无头读数的价值被判定为小于它带来的误判风险 |
+| 「PIE 命令面：无头跑不了的那些命令 **MUST** 在 PIE 里补跑」 | 反转了：**全部**命令都在 PIE 里跑，不存在"无头跑得了的那部分" |
+
+**为什么旧条款不够**（实测教训，2026-10-24 本会话）：
+
+旧条款说"无头绿不算验收"，于是**"跑无头取个过程读数"看起来依然合规**——我就是在同一天、
+明知这条纪律存在的前提下，用 `UnrealEditor-Cmd -unattended -nullrhi -ExecCmds=Tgfs.Config.Preview`
+跑了配置 DA 的预览与落盘，并把它的读数当成结论写进了设计文档。
+
+⇒ **"绿不算验收"留了一道口子，而模型会从这个口子里钻过去。** 判据必须是**禁止执行**，不是**降低效力**。
+
+#### 为什么必须禁止（不只是纪律偏好）
+
+两条路线的覆盖面差异是**双向**的，无头那侧通常是假绿灯：
+
+| 方向 | 形态 | 实测依据 |
 |---|---|---|
-| **只在 PIE 可见** | **命令在无头下根本不存在** | `Tcs.Test.State.Run` 是 `FAutoConsoleCommandWithWorldAndArgs`，**无头没有 PIE 世界** ⇒ 整条命令不跑。而它恰好抓住一处发现层回归（基线 **26/0** → 实测 **6/9**，`S2`「buff 定义 未命中」+ 下游 `S5`–`S12` 连锁 FAIL）。**无头绿即收工 ⇒ 这条回归完整漏过。** |
-| **只在编辑器可见** | **缺陷表现为"编辑器起不来"** | 该轮 Entity 词汇归一漏扫 LAC 的 C# 夹具（`Script/` 下 3 处旧方法名）⇒ **症状是编辑器启动时 UnrealSharp 构建失败**。无头路线**不触发** UnrealSharp 构建 ⇒ **无头全绿，编辑器打不开**。 |
+| **只在 PIE 可见** | **命令在无头下根本不存在** | 2026-10-15 TCS `PLN-REFACTOR-1` Task 6：`Tcs.Test.State.Run` 是 `FAutoConsoleCommandWithWorldAndArgs`，无头没有 PIE 世界 ⇒ 整条命令不跑。它刚好抓住一处发现层回归（基线 **26/0** → 实测 **6/9**）⇒ **无头绿即收工 = 完整漏过** |
+| **只在编辑器可见** | **缺陷表现为"编辑器起不来"** | 同轮：Entity 词汇归一漏扫 LAC 的 C# 夹具（`Script/` 3 处旧方法名）⇒ 症状是编辑器启动时 UnrealSharp 构建失败。无头**不触发** UnrealSharp 构建 ⇒ **无头全绿，编辑器打不开** |
+| **内容装配状态** | **无头下资产发现常为 0 条** | `AssetRegistry` 不做编辑器级扫描 ⇒ 凡"内容已装载 / 表非空 / 恰好只有一个"这类**前提取自环境**的判据，无头侧必然不同且通常假绿（详见记忆卡 `MEM-20261010-01` 的五个机制面） |
 
-**差异的五个机制面**（详见记忆卡 `MEM-20261010-01`）：内存诊断 / 帧时轴 / 进程寿命 / 对象寿命 / **内容装配状态**。
-其中**第五项最易被忽略**：无头 `-game` 下**内容资产发现常为 0 条**（`AssetRegistry` 不做编辑器级扫描）
-⇒ 凡"内容已装载 / 表非空 / 恰好只有一个"这类**前提取自环境**的判据，两侧结论必然不同，**且无头那侧通常是假绿灯**。
+#### 那我的装置到底该怎么跑
 
-**执行口径**：
-1. **顺序**：先跑无头（快、可脚本化、便于多轮复现），**再跑 PIE**（覆盖无头看不到的面）。两者**都要**，不是二选一。
-2. **PIE 命令面**：无头跑不了的那些命令（`FConsoleCommandWithWorldAndArgs` 注册的、依赖 PIE 世界的）**MUST** 在 PIE 里补跑。
-3. **复现性判据**：本仓纪律「**摘要行逐字相同**」适用于**同一条路线内的多轮**；跨路线比对的结论 MUST 分开陈述，**MUST NOT** 把"无头两轮相同"当作"PIE 也相同"的证据。
-4. **环境不可用时**：编辑器起不来 / 无控制台通道时，**MUST** 在证据里如实登记「PIE 未取」并写明原因，
-   该 Task **不得**标记完成——**留痕不等于豁免**。
+| 你要验证的 | 走哪条 |
+|---|---|
+| 玩法 / 系统 / 流程 / 资产逻辑，控制台命令 | **PIE**，见 [references/pie-acceptance.md](references/pie-acceptance.md) |
+| 需要断言、且能用引擎测试框架表达 | `AutomationTest`（例外 ①） |
+| 需要整进程跑一个 `UCommandlet` | `CommandletTest`（例外 ②） |
+| 编译 / 构建验证 | **不算测试**，UBT 编译照常（`unreal-cpp-compile`）；但仍 MUST NOT 顺手在编完后跑无头逻辑 |
+| 纯静态检查（grep / 自证脚本 / 文档校验） | 照常，不涉及 UE 进程 |
+
+> **怎么跑见 [references/pie-acceptance.md](references/pie-acceptance.md)**（MCP 驱动链路 + 五条实测约束 + 脚本骨架）；本节只管"为什么禁止无头、只能 PIE"。
+
+## 参考文档（references/）
+
+| 文档 | 内容 |
+|---|---|
+| [pie-acceptance.md](references/pie-acceptance.md) | **经 MCP 驱动编辑器跑 PIE 验收**：链路、五条实测约束（会话有状态 / FillForm 前先 Click / 不按 Escape / 每轮独占 PIE / 用 pwsh 7）、标准脚本骨架、累积日志的切分、复现性判据、排查表 |
+
+| 你要做的事 | 先读 |
+|---|---|
+| 要在编辑器里跑验收命令（PIE 路线） | [pie-acceptance.md](references/pie-acceptance.md) |
+| 判断"这条能不能用无头跑" | 本文「**无头执行绝对禁止**」节（答：除 AutomationTest / CommandletTest 外一律不能） |
+| 经 MCP 改资产 / 读属性 | [pie-acceptance.md](references/pie-acceptance.md) §1（入参口径）+ §8（执行边界） |
+| 设计验收判据时，判断"这条 MCP 读不读得到" | [pie-acceptance.md](references/pie-acceptance.md) §8「取证面分流」 |
 
 ## 与其他 Unreal 技能的分工
 
@@ -76,6 +118,47 @@ description: Unreal 项目开发的执行哲学、验证纪律与框架边界判
 **判"合规"也要给论证**：不许只写"看起来没问题"。标准写法 = **它引用的词汇是什么（逐个说清）+ 它属于第几态 + 被打掉后覆盖点在哪**。其中最需要论证的是"**看似玩法结论、实为单位元**"的那类默认值——论证靠**对称性**：`1.0`（必中）与 `0.0`（不暴击）在各自的判定式里**都落在"该阶段不改变流程走向"的那一侧**；框架若要下玩法结论，会去挑一个**有区分度**的值。
 
 **审计纪律（与本节的产出配套）**：任何"找违规"的审计，除违规清单外 MUST 同时产出 ① **"合规但极易被误判"的项，每项附论证**；② **判定规则的适用边界**（尤其第三态）；③ **审计者对自己判据的异议**（要求它反驳规则本身，而不是只在规则内打分）。**审计报告若只能用于"删东西"、不能用于"拦住删东西"，就是不合格的。** 另一必查项：审计提出的**新判据要立刻回溯扫一遍它自己的清单**——先给"违规清单"再给"新判据"而不回溯，是这类审计最常见的自相矛盾形态。
+
+## ★ 启动 UnrealEditor 的环境纪律（工具用法，MUST 守）
+
+> **本节是动作规则，不是排障知识。** 同一条事实在 `unrealsharp-agent-skill` 的「案例 3」里有**机理**记载（为什么检测不到），
+> 但那份记载是**排障形态**——它回答"为什么"，不回答"我该怎么做"。**Agent 读排障知识不会把它读成禁令**，
+> 于是同一个错误在本会话里连犯三次（C# 编译一次、headless 跑测两次）。故在此立**动作规则**。
+
+**规则**：凡启动 `UnrealEditor.exe` / `UnrealEditor-Cmd.exe`（含 headless 跑测、PIE、自动化测试），
+**MUST 用 `pwsh`（PowerShell）启动，MUST NOT 用 `ops_bash`（Git Bash）启动。**
+
+**为什么**（源码级，`Plugins/UnrealSharp/Source/UnrealSharpUtilities/Private/CSDotnetUtilties.cpp:57-86`）：
+`GetDotNetDirectory()` 从**进程 PATH** 里逐条找同时满足两个条件的条目——
+① 字面含 `Program Files\dotnet\`（**含结尾反斜杠**）；② `FPaths::DirectoryExists(该条目)` 为真（**必须是 Windows 路径**）。
+
+| 启动 shell | PATH 中的条目 | ① 结尾反斜杠 | ② Windows 路径 | 结果 |
+|---|---|---|---|---|
+| `pwsh` | `C:\Program Files\dotnet\` | ✅ | ✅ | 通过 |
+| `ops_bash`（Git Bash/MSYS） | `/c/Program Files/dotnet` | ❌ 被剥掉 | ❌ MSYS 风格 | **失败** |
+
+⇒ 用 `ops_bash` 启动 UE 的**症状**：弹框 `UnrealSharp can't be initialized. An installation of .NET 10.0.0 SDK can't be found on your system.`
+（**即使 `dotnet --list-sdks` 明明列出 10.0.401**）；headless 下则是静默早退或 `0xC0000005`。
+
+**⚠ 一条实测的误诊陷阱（本会话亲身踩过）**：`ops_bash` 里 `echo $PATH` 显示的长度与内容**看起来完全正常**
+（885 字符、含 `/c/Program Files/dotnet`）——所以**"PATH 空不空"这个检查方向是错的**，
+真正的判据是**条目形态**（结尾反斜杠 + Windows 路径形态）。别再用"PATH 是否为空"自查。
+
+**正确姿势**：
+
+```powershell
+# ✅ 用 pwsh；必要时显式重建 PATH 兜底
+$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+# 启动 GUI 编辑器（PIE 验收的前提），MUST NOT 用 UnrealEditor-Cmd 跑逻辑
+& 'E:/UnrealEngine/UE_5.8/Engine/Binaries/Win64/UnrealEditor.exe' $UP
+```
+
+> **⚠ 本节的 PATH 判据同样适用于 `UnrealEditor-Cmd`**（编译、`AutomationTest`、`CommandletTest` 仍可能用到它），
+> 但**逻辑验收 MUST NOT 走 `-Cmd` + `-ExecCmds`**——那是无头，已被「无头执行绝对禁止」条款封禁。
+> 两者的区别：**编译/自动化测试/命令⾏工具链用它合法；跑玩法逻辑用它违规。**
+
+**同类判据（可外推）**：凡"**某个外部工具的探测逻辑读 PATH 或环境变量**"的场合，
+`ops_bash` 与 `pwsh` 的**环境形态不同**（前者经 MSYS 转换）。**判定依据是探测代码要什么形态，不是"变量有没有值"。**
 
 ## 引擎机制事实（编译失败高发点速查）
 
