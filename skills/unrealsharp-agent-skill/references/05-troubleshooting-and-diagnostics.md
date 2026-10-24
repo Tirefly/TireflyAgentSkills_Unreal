@@ -482,6 +482,54 @@ return UnitActorClass.As<ATbnsDevUnitActor>();
 
 **相关写法**：C# 类实现该接口时的方法形态（`BlueprintNativeEvent` 的「两半」写法）见
 [03-csharp-authoring-patterns.md](./03-csharp-authoring-patterns.md) 的 `UInterface` 节。
+
+### 案例 9：**改了反射声明（增删 UPROPERTY）后 C++ 编译通过，但运行时 `0xC0000005` 崩在 glue 静态构造**
+
+现象：C++ 侧删掉/改名若干 `UPROPERTY` 后，UBT 编译 `Result: Succeeded`，但一跑就硬崩（退出码 `-1073741819` = `0xC0000005`，PIE 下表现同样是硬崩），
+调用栈形如：
+
+```
+Fatal error.
+0xC0000005
+   at UnrealSharp.Interop.Bind_FProperty.CallGetPropertyOffset(IntPtr)
+   at UnrealSharp.<插件命名空间>.<被改的类>..cctor()          ← 静态构造
+   at ... UObject.NewObject[...]
+   at <宿主 C# 代码>
+```
+
+**根因**：**glue 产物陈旧**。C++ 侧字段已删，但运行时加载的 glue dll 仍按旧字段表在静态构造里 `CallGetPropertyOffset` ⇒ 属性不存在 ⇒ 访问违例。
+
+**为什么 C++ 编译通过还不够**：glue 是**另一条构建链**（`反射声明 → UHT 导出 → ModuleFactory → glue csproj → Binaries/Managed`）。
+UBT 编译 C++ 与重新生成/搬运 glue 是**两个阶段**，前者成功不蕴含后者发生。
+
+**判据（三步核时间戳，缺一不可）**：
+
+```powershell
+# ① glue 源码（由 UHT 生成）——应晚于你的头文件改动
+#    <插件>/Intermediate/UnrealSharp/UHT/<Target>/<Module>/<Type>.generated.cs
+# ② glue 编译产物
+#    <插件>/Intermediate/UnrealSharp/UHT/<Target>/<Module>/bin/<Config>/net10.0/<Module>.dll
+# ③ 运行时实际加载的（PIE 日志里的 AppAssemblyPath 所指）
+#    <项目>/Binaries/Managed/net10.0/<Module>.dll
+Get-Item <上述三个路径> | Select-Object FullName,LastWriteTime,Length
+```
+
+**⇒ 崩溃签名判据**：③ 明显早于 ①（哪怕 ① ② 都是新的）⇒ 就是本条。
+
+**修法（按优先级）**：
+
+1. **让 UBT 重跑 glue 阶段**：删 `<项目>/Intermediate/UnrealSharp/Build/<Target>/UnrealSharpSolutionStamp.json` 再触发一次 Editor 目标构建。
+   该 stamp 只比对**工程路径列表**（`BuildUserGlue.cs:89-107`），路径没变就会跳过解法生成；
+   但 glue 工程本身的增量判定在 `ModuleFactory.SyncModuleProjects`（`ModuleFactory.cs:60` 的 `if (!anyProjectChanges && !anyGlueDirty) return;`）。
+2. **直接编译 glue 工程**（`dotnet build <glue>.csproj -c Development`）——**注意它只写到 `bin/<Config>/net10.0/`，不会进 `Binaries/Managed/`**。
+3. **兜底：手工同步产物**。当 ② 已是新的而 ③ 陈旧时，把 ② 拷到 ③ 是**结果正确**的修法，且可用时间戳验证。
+
+**一条实测的误判教训**：本会话中我删了 stamp 但用了不存在的命令入口（`RunUAT BuildUserGlue` → `Failed to find command BuildUserGlue`），
+白费一轮。**`BuildUserGlue` 是 UnrealSharp.Automation 的命令，经 `ModuleFactory` 在 UBT 构建插件时内部调用，不是 UAT 顶层命令**——别想手动点名调它。
+
+**预防**：改任何**反射声明**（`UPROPERTY` / `UFUNCTION` / `UCLASS` 增删改名）后，
+除了 C++ 编译，**MUST 额外核对 ③ 的时间戳**，或干脆重新触发一次完整 Editor 构建。
+
 ## 哪些日志是非阻塞的
 
 下面这些信息不一定等于失败：
