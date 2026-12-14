@@ -1,16 +1,5 @@
 # Troubleshooting And Diagnostics
 
-## 目录
-
-- 第一层判断：环境还是声明/生成问题
-- 启动卡住的标准排查法
-- 先看哪些文件
-- 先跑哪些命令
-- 常见案例
-- 哪些日志是非阻塞的
-
-> 路径一律按“相对当前工作区”解析。
-
 ## 第一层判断：环境还是声明/生成问题
 
 如果现象是：
@@ -56,21 +45,9 @@ void FUnrealSharpCoreModule::StartupModule()
 - `Plugins/UnrealSharp/Source/UnrealSharpUtilities/Private/CSBuildUtilties.cpp`
 - `Plugins/UnrealSharp/Build/Scripts/BuildCommands/BuildEmitLoadOrder.cs`
 
-## 启动卡住的标准排查法
+## 启动卡住
 
-推荐顺序：
-
-1. 先看**有没有错误对话框**，读它的原文。UnrealSharp 的 SDK 检测失败与 bindings 缺失都有明确文案（见下文“案例 3”）。
-2. 从报错里提取具体 `*.generated.cs` 文件和行号。
-3. 反查对应的原始 C++ 声明。
-4. 单独编译受影响的 glue 工程。
-5. 如有必要，再手工执行 `BuildEmitLoadOrder`。
-
-不要一开始就：
-
-- 全量清库
-- 重装整个 IDE
-- 修改生成物本身
+从实际对话框原文或生成代码报错行追踪到原始声明。先隔离受影响的 glue 工程。重现启动构建使用 [BuildUserSolution](02-build-generation-and-hot-reload.md)，避免将内部动作当成独立入口。
 
 ### 一个已知的放大器：启动失败会递归
 
@@ -101,39 +78,9 @@ if (!UnrealSharp::DotNetUtilities::VerifyCSharpEnvironment() || !UnrealSharp::Do
 - `Plugins/UnrealSharp/Source/UnrealSharpManagedGlue/GlueGenerator.cs`
 - `Plugins/UnrealSharp/Build/Scripts/BuildCommands/BuildEmitLoadOrder.cs`
 
-## 先跑哪些命令
+## 构建入口
 
-### 单独编译某个 glue 工程
-
-```powershell
-dotnet build "[ProjectPath]\Intermediate\UnrealSharp\UHT\Editor\[ModuleName]\[ModuleName].csproj" -nologo
-```
-
-插件模块的 glue：
-
-```powershell
-dotnet build "[ProjectPath]\Plugins\[PluginName]\Intermediate\UnrealSharp\UHT\Editor\[ModuleName]\[ModuleName].csproj" -nologo
-```
-
-### 重新触发 UHT + UnrealSharp 导出
-
-glue 生成挂在 UHT 里，所以 Editor 目标构建就是重新导出的入口：
-
-```powershell
-& "[EngineRoot]\Engine\Build\BatchFiles\Build.bat" [ProjectName]Editor Win64 Development -Project="[ProjectPath]\[ProjectName].uproject" -WaitMutex -NoHotReloadFromIDE
-```
-
-> **注意**：Editor 目标构建会重导 glue，但**只重导"自己脏了"的那些模块**——给**别的模块**会实现的接口加方法时，实现模块不会被动重导，表现为 `CS0535`。见「案例 4」。
-
-### 复现启动阶段托管构建
-
-> 占位符：`[EngineRoot]` 指引擎安装根目录（其下有 `Engine\` 子目录）。
-
-```powershell
-& "[EngineRoot]\Engine\Build\BatchFiles\RunUAT.bat" BuildEmitLoadOrder -ScriptDir="[ProjectPath]\Plugins\UnrealSharp\Build\Scripts" -Project="[ProjectPath]\[ProjectName].uproject" -OutputPath="[ProjectPath]\Binaries\Managed\net10.0" -TargetConfiguration=Development clp=ErrorsOnly
-```
-
-> 旧版的 `dotnet "...\UnrealSharpBuildTool.dll" --Action ...` 写法已失效——该 DLL 不再存在。现在由 UAT 通过 `-ScriptDir` 找到 `UnrealSharp.Automation`。
+[构建说明](02-build-generation-and-hot-reload.md) 给出按模块验证、Editor 目标重导及 UAT 构建命令。新增接口后，实现模块可能未被判脏，CS0535 见案例 4。
 
 ## 常见案例
 
@@ -288,7 +235,7 @@ Get-Item "[ProjectPath]\Intermediate\UnrealSharp\UHT\Editor\[ImplModule]\[ImplCl
 (Get-Item "[ProjectPath]\Source\[ImplModule]\Public\...\X.h").LastWriteTime = Get-Date
 ```
 
-- 或清理重建该模块 / 全项目的 `Intermediate`。
+- 或在确认必要性和删除范围并获得授权后，清理对应模块的 `Intermediate`，再重建。
 
 **边界（别把结论放大）**：
 
@@ -360,18 +307,11 @@ return glueProjectPaths.ToList().SequenceEqual(glueProjectPaths);   // ← 拿�
 
 两者时间戳不一致 + sln 缺项 ⇒ 即本案例。
 
-**修法**：删掉那份陈旧 sln 与 stamp，强制重生成：
-
-```powershell
-Remove-Item "<Project>\Intermediate\UnrealSharp\Build\<Target>\UnrealSharpGlue.sln",
-            "<Project>\Intermediate\UnrealSharp\Build\<Target>\UnrealSharpSolutionStamp.json" -Force
-# 然后任意触发一次 UHT（改一个反射声明所在的头文件，或跑一次 Editor 目标构建）
-```
+确认目标路径、影响范围和可重建性，获删除授权后仅移除表中该目标的旧 sln 与 stamp，再触发 Editor 构建。
 
 **实测记录（2026-10-14）**：删掉两份文件重编后，`UnrealSharpGlue.sln` 时间戳刷新且新含该模块项目，
 对应 `*.dll` 立即产出（`Emitting assembly load order 'GlueCode' for assemblies: …`）。
-**注意**：`Intermediate/` 是生成物目录（本 Skill 的工作规则禁止手改其内容）——
-**删除陈旧生成物以触发重建**不属"修改生成物"，是标准处置；但**不要**手工编辑 sln 内容。
+不要直接编辑生成的 sln。
 
 ### 案例 7：**无头 / 独立 PIE 下编辑器不构建用户 C# 代码**——`BuildUserSolution` 被主动跳过
 
@@ -379,31 +319,9 @@ Remove-Item "<Project>\Intermediate\UnrealSharp\Build\<Target>\UnrealSharpGlue.s
 自动构建用户 C# 代码，结果 **`Binaries/Managed/` 下始终没有用户程序集**，且**不报错**。
 日志里还可能看到 `LogUnrealSharp: Error: Property generator is not initialized`（与本条无关的另一现象）。
 
-**根因**：`Source/UnrealSharpUtilities/Private/CSDotnetUtilties.cpp` 的 `BuildUserSolution()`：
+`Source/UnrealSharpUtilities/Private/CSDotnetUtilties.cpp` 的 `BuildUserSolution()` 在没有托管项目、`IsStandalonePIE()`（WITH_EDITOR 下为 `!GIsEditor`）或 `FApp::IsUnattended()` 时可提前返回 true。成功返回值不能证明生成了最新程序集。此处仅讨论构建，验收仍走 PIE。
 
-```cpp
-bool UnrealSharp::DotNetUtilities::BuildUserSolution()
-{
-    TArray<FString> ProjectPaths;
-    Project::GetAllProjectPaths(ProjectPaths);
-    if (ProjectPaths.IsEmpty()) { return true; }
-
-    // ★ 这两条直接 return true —— 即"当作构建成功"，实际什么都没做
-    if (FCSUnrealSharpUtils::IsStandalonePIE() || FApp::IsUnattended())
-    {
-        return true;
-    }
-
-    return Build::BuildUserSolution(Dialogs::MakeOkCancelDialogOnError());
-}
-```
-
-其中 `IsStandalonePIE()` = `!GIsEditor`（`WITH_EDITOR` 下）。**两个条件是独立的**，
-所以"`-game` 无头"和"`-unattended` 编辑器"**都**落在跳过分支里 ⇒
-**不要指望无头启动编辑器会构建用户代码**（这是设计行为，不是故障）。
-
-**修法（无头/CI 场景的正确姿势）**：手动跑 UAT 的 `BuildUserSolution`，
-**且 MUST 带 `-ScriptsForProject=<uproject>`**：
+需要独立构建托管产物时可用 UAT 按项目加载脚本模块。
 
 ```powershell
 & "<Engine>\Engine\Build\BatchFiles\RunUAT.bat" BuildUserSolution `
@@ -413,17 +331,11 @@ bool UnrealSharp::DotNetUtilities::BuildUserSolution()
   -OutputPath="<Project>\Binaries\Managed\net10.0"
 ```
 
-- **`-ScriptsForProject` 不能省**：不带它时 UAT 不会加载 UnrealSharp 的脚本模块，
-  报 `Failed to find command BuildUserSolution`（这条报错**具有误导性**——命令是存在的，是脚本没加载）。
+- 此示例用 `-ScriptsForProject` 加载脚本模块。`Failed to find command BuildUserSolution` 时先核对模块加载。
 - 成功时会打印：
   `Emitting assembly load order 'UserCode' for assemblies: <...>`，
   且产物落在 `-OutputPath` 指向的 `Binaries/Managed/<tfm>/`。
-- 与 `references/02-build-generation-and-hot-reload.md`「推荐命令」节里**启动阶段**的
-  `-ScriptDir` 写法互补：`-ScriptDir` 是"显式指定脚本目录"，`-ScriptsForProject` 是"按工程加载"，
-  两条都能让 UAT 发现 `UnrealSharp.Automation`；无头手工构建时用后者更省事。
-
-**判据（判断我该走哪条）**：启动流程**是**交互式编辑器 ⇒ 自动构建会发生，不必手动跑；
-**无头 / CI / 我只要构建产物** ⇒ MUST 手动跑上面这条命令。
+- 另一种写法是用 `-ScriptDir` 指定脚本目录，见 [启动构建示例](02-build-generation-and-hot-reload.md)。两种参数均用于发现 `UnrealSharp.Automation`。
 
 ### 案例 8：**`StaticLoadClass<T>` 加载「C# 类的蓝图子类」必然失败**——它拿骨架类做基类校验
 
@@ -551,7 +463,7 @@ Get-Item <上述三个路径> | Select-Object FullName,LastWriteTime,Length
 
 官方 Quickstart 提醒：
 
-- 如果你是通过比较容易产生过期二进制的路径编译的插件，更新 Git 后可能需要清理项目或插件的 `Binaries/`、`Intermediate/`。
+- 有过期产物证据时，按 [构建说明](02-build-generation-and-hot-reload.md) 的授权边界处理清理。
 
 在本代结构下还要额外注意两点：
 

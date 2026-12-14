@@ -1,0 +1,17 @@
+name: Skill contracts
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: npm install --prefix "$RUNNER_TEMP/skill-check" --ignore-scripts --no-audit --no-fund yaml@2.9.1
+      - run: |
+          export NODE_PATH="$RUNNER_TEMP/skill-check/node_modules"
+          node scripts/check.mjs
+          node --test tests/check.test.mjs
+      - run: python3 -B -X utf8 -m unittest discover -s tests -v

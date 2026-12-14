@@ -1,28 +1,6 @@
 # CSharp Authoring Patterns
 
-这一篇现在可以作为 UnrealSharp 脚本开发的基础编程指导来使用，但它的边界要说清楚：
-
-- 它适合指导“会被 Unreal 反射系统看见的 C# 代码”怎么写。
-- 它适合回答 UnrealSharp 自己的硬性要求、命名规则、生命周期规则、元数据写法。
-- 它不替代团队自己的玩法架构规范、目录规划、日志策略和业务抽象规范。
-
-> 路径一律按“相对当前工作区”解析。
-
-## 目录
-
-- UnrealSharp 的反射边界
-- C++ 宏与 C# Attribute 的对应关系
-- 硬性要求与 Analyzer 规则
-- 推荐编码规范
-- 类型声明规范：UClass / UStruct / UEnum / UInterface（含 **实现 `BlueprintNativeEvent` 接口方法的「两半」写法**、**结构体字段名以 glue 产物为准**，见 UInterface 节）
-- 属性声明规范：UProperty
-- 函数声明规范：UFunction（含 **事件订阅/定时器回调 MUST 标 `[UFunction]`**，见该节末）
-- 参数与“UPARAM 等价物”
-- 元数据写法与选择策略
-- 典型代码形状
-- C# 与 Blueprint 的关系
-- UObject 构造规则
-- 生成层与业务层的边界
+适用 UE 反射可见的 C# 代码。遵守 Analyzer 诊断，元数据查 `MetaTags.cs` 和 `UMetaDataAttribute.cs`。业务架构和目录按项目规范。
 
 ## UnrealSharp 的反射边界
 
@@ -132,7 +110,6 @@ UnrealSharp 不是把 `UCLASS`、`UPROPERTY`、`UFUNCTION` 这些宏原样搬到
 
 下面这些不一定都有 Analyzer 强制，但它们能显著降低 glue 生成和 Blueprint 暴露风险：
 
-- 所有 C# 源文件统一使用 UTF-8 无签名（UTF-8 without BOM）编码，换行符统一使用 LF（`\n`），不要使用 BOM 或 CRLF。
 - **所有 `[UProperty]` 属性必须写 `partial`**。这不是风格建议——生成器会为同一个属性发出 `partial` 声明来合并 getter/setter 实现，不写 `partial` 会直接编译冲突。
 - **所有 `[UClass]` / `[UStruct]` / `[UInterface]` 类型必须写 `partial`**。生成器发出的类型声明本身就带 `partial`。
 - 反射类型默认按 Unreal 命名习惯命名，不要在公开类型上混用纯 C# 风格命名。
@@ -506,25 +483,7 @@ UnrealSharp 提供了两层元数据入口：
 - <https://www.unrealsharp.com/faq>
 - `Plugins/UnrealSharp/Managed/UnrealSharp/UnrealSharp.Analyzers/UObjectCreationAnalyzer.cs`
 
-这类问题在回答时要非常直接，不要让用户误以为普通 C# 对象构造方式可以替代 UObject 生命周期。
-
-## 生成层与业务层的边界
-
-必须明确区分：
-
-- 业务层：用户自己写的 `Script/<ModuleName>/` 项目
-- 生成层：`Intermediate/UnrealSharp/UHT/<TargetType>/<ModuleName>/` 下的全部内容（glue 工程 + `*.generated.cs`）
-
-不要建议用户：
-
-- 直接修改 glue 工程里的源码
-- 在 `*.generated.cs` 里打补丁作为长期方案
-
-如果需要修复生成结果，正确方向通常是：
-
-1. 改 C++ 反射声明
-2. 或改 UnrealSharp 生成器（`Source/UnrealSharpManagedGlue/` 或 `UnrealSharp.GlueGenerator`）
-3. 然后重新触发生成（跑一次 Editor 目标构建）
+生成异常应修正原始反射声明或生成器，再按 [构建说明](02-build-generation-and-hot-reload.md) 重新导出。
 
 ## 常见高风险设计模式
 
@@ -543,12 +502,3 @@ UnrealSharp 提供了两层元数据入口：
 
 - `Plugins/UnrealSharp/Source/UnrealSharpManagedGlue/Exporters/FunctionExporter.cs`
 - `Plugins/UnrealSharp/Source/UnrealSharpManagedGlue/Utilities/PropertyGetterSetterUtilities.cs`
-
-## 能否把本 Skill 当作编程指导
-
-可以，但要按下面的方式使用：
-
-- 把本篇当作 UnrealSharp 反射面 C# 开发规范。
-- 把 Analyzer 规则当作硬性要求。
-- 把 `MetaTags.cs` 和 `UMetaDataAttribute.cs` 当作元数据字典和兜底入口。
-- 把项目自己的架构设计、业务分层、目录约定放在仓库级文档里补充，不要强行让 UnrealSharp Skill 代替全部项目规范。

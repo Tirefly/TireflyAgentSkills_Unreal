@@ -69,19 +69,11 @@ UE_DEFINE_GAMEPLAY_TAG(Tag_<根>_<子域>_<词>, "<根>.<子域>.<词>");
 
 定义处无需再写导出宏——定义 TU 见到 `dllexport` 声明即导出符号（前提是该 TU include 了声明头）。判据是"**设计意图是否供外部用**"，不是"现在有没有人用"。
 
-> 「跨模块公共调用面符号要不要带导出宏」的**通用原理**（不止 tag）住在 `unreal-development-workflow` 的「引擎机制事实」节。
+跨模块导出原理见[引擎证据](../../unreal-development-workflow/references/engine-notes.md)。
 
 ### 常量名与 tag 文本逐段对应
 
-**常量名 = tag 文本按"点 → 下划线"逐段转换（MUST）**：
-
-```cpp
-// tag 文本            <机制>Key.<子域>.<词>
-// 常量名              Tag_<机制>Key_<子域>_<词>
-UE_DEFINE_GAMEPLAY_TAG(Tag_<机制>Key_<子域>_<词>, "<机制>Key.<子域>.<词>");
-```
-
-**宏的第二实参才是 tag 文本**，常量名叫什么都不影响层级——所以常量名可以骗人。这正是"段内禁下划线"（[taxonomy.md](taxonomy.md)）的配套规则：段内一旦有下划线，逐段对应关系就不可反推。引擎先例：`Mover.IsOnGround` ↔ `Mover_IsOnGround`。
+`FlowKey.HitCount` 对应 `Tag_FlowKey_HitCount`。宏的第二个实参决定实际层级。用[校验脚本](../scripts/Validate-GameplayTags.ps1)检查段界，另核对跨模块声明和实际导出。
 
 ## ini 与多文件
 
@@ -197,10 +189,9 @@ ListToUpdate->GameplayTagRedirects.AddUnique(Redirect);
 
 引擎自己还在 `GameplayTagsEditorModule.cpp:271` 主动删这个位置的键（`GConfig->RemoveKeyFromSection(TEXT("/Script/Engine.Engine"), "+GameplayTagRedirects", ...)`）——即把"迁移到 settings"当成清理动作。
 
-### 两条行为约束（`AddRedirects` 内，`:107-156`）
+### 批量改名
 
-1. **同一 `OldTagName` 不得重定向到多个 `NewTagName`**——命中即 `ensureMsgf`（`:153`，原文 *"Old tag is being redirected to more than one tag"*）⇒ 批量改名时 `OldTagName` 必须唯一，且**同一批 redirect 不要同时出现在两个位置**（那会直接触发这条 ensure）
-2. **多跳会被压平成单跳**——`:117-146` 循环跟随 `NewTagName`（10 次迭代保护），A→B→C 最终只登记 A→C ⇒ **直接写终态目标，不要链式重定向**（链式只增加维护面，不增加能力）
+`AddRedirects` 的实现依据为 `GameplayTagRedirectors.cpp:107–156`。配置节、旧名冲突与多跳由[校验脚本](../scripts/Validate-GameplayTags.ps1)检查，原词归属及序列化引用见[验收](governance.md)。
 
 **为什么必须重定向**：改名后，**已经序列化进资产/蓝图/DataTable 的旧 tag 引用**不会自动跟着改。重定向让旧名在加载时解析到新名。不登记的话，这些引用靠 `WarnOnInvalidTags`（见 [engine-facts.md](engine-facts.md)）告警暴露，但已经丢失。
 

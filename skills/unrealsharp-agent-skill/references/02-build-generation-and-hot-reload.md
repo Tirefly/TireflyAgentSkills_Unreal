@@ -1,17 +1,5 @@
 # Build Generation And Hot Reload
 
-## 目录
-
-- 官方前提与通用前提
-- 从 C++ 构建到 C# glue 的完整链路
-- UnrealSharp.Automation 与 BuildCommand 派发
-- BuildEmitLoadOrder 与 LoadOrder.json
-- 编辑器创建项目与热重载行为
-- 推荐命令
-- 不推荐做法
-
-> 路径一律按“相对当前工作区”解析。
-
 ## 官方前提与通用前提
 
 官方 Quickstart 和 README 的共同点：
@@ -253,7 +241,7 @@ if (ProjectDirectory.Name.EndsWith(GlueProjectSuffix, StringComparison.Ordinal))
 
 ## 推荐命令
 
-> 占位符约定：`[EngineRoot]` 指**引擎安装根目录**（例如 `E:\UnrealEngine\UE_5.8`，其下有 `Engine\` 子目录）；`[ProjectPath]` 指工程根目录；`[ProjectName]` 指 `.uproject` 的文件名主干。
+> 占位符约定：`[EngineRoot]` 指**引擎安装根目录**（其下有 `Engine\` 子目录）；`[ProjectPath]` 指工程根目录；`[ProjectName]` 指 `.uproject` 的文件名主干。
 
 ### 1. 跑一次 UE Editor 目标构建，让 UHT 与 UnrealSharp 重新导出
 
@@ -289,13 +277,7 @@ dotnet build "[ProjectPath]\Plugins\[PluginName]\Intermediate\UnrealSharp\UHT\Ed
 
 > 旧版那种 `dotnet "...\UnrealSharpBuildTool.dll" --Action BuildEmitLoadOrder --ProjectDirectory ... --PluginDirectory ...` 的写法**已经失效**，该 DLL 不再存在。
 
-> ⚠️ **无头 / CI 场景必读（2026-10-14 实测）**：**编辑器在无头模式下不会构建用户 C# 代码**——
-> `CSDotnetUtilties.cpp` 的 `BuildUserSolution()` 在 `IsStandalonePIE()`（即 `!GIsEditor`）或
-> `FApp::IsUnattended()` 时**直接 `return true` 跳过**（两个条件独立 ⇒ `-game` 与 `-unattended` 都中）。
-> 所以"启动一次编辑器/游戏就把 C# 编好了"**只在交互式编辑器下成立**。
-> 无头构建 MUST 手动跑本节第 3 条的 UAT 命令；
-> 若不想显式给 `-ScriptDir`，用 **`-ScriptsForProject="<Project>.uproject"`** 亦可让 UAT 发现
-> `UnrealSharp.Automation`（**不带它**会报 `Failed to find command BuildUserSolution`——命令其实存在，
+> 2026-10-14 的记录中，非交互启动可能跳过构建。仅做托管构建时可显式调用 UAT，另见 [案例 7 的脚本模块加载方式](05-troubleshooting-and-diagnostics.md)。玩法与资产验收仍遵守 `unreal-development-workflow` 的 PIE 约束。
 > 是脚本模块没加载，**该报错具有误导性**）。
 > 另有一个更隐蔽的坑见 `05-troubleshooting-and-diagnostics.md`「案例 6」（新增模块后 glue 静默不产出）。
 
@@ -304,6 +286,6 @@ dotnet build "[ProjectPath]\Plugins\[PluginName]\Intermediate\UnrealSharp\UHT\Ed
 官方 Quickstart 明确提醒：
 
 - 不要依赖“直接点 `.uproject` 编译插件”的路径来调试 UnrealSharp 问题。
-- 如果你更新了插件源码，但走了容易产生过期二进制的路径，可能需要清理项目和插件的 `Binaries/`、`Intermediate/`。
+- 插件更新后若确认二进制已过期，清理项目或插件的 `Binaries/`、`Intermediate/` 前先说明范围和恢复方式，获用户确认。
 
 补充（本项目实践）：**不要提交 `Intermediate/UnrealSharp/**`**。它是生成物，且体量巨大（引擎侧单是 glue 就有数万个文件）。团队协作靠“各自构建一次”而不是提交生成结果。

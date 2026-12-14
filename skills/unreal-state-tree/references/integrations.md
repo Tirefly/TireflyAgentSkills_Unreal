@@ -1,31 +1,12 @@
 # Unreal StateTree 外部集成参考（integrations）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
 > 证据约定：【源码】= 本机 UE 5.8 源码证实；文件引用相对其集成模块根（绝对路径见 §1.1），`Lxx`=行号；【推断】/【未证实】= 存疑，见 §10。
 
-## TL;DR
+## 阅读提示
 
-- 5.8 的 StateTree 外部集成面全部在插件层，共 9 个接入点；8/9 个 .uplugin 标 `IsExperimentalVersion: true`（仅 Avalanche（FriendlyName "Motion Design"，同一插件）无标记；Mass 全家官方 Release 仍 experimental）。
-- 宿主三形态：**组件式**（UStateTreeComponent+ScheduledTick，细节→gameplay-state-tree.md）、**每次调用重建式**（GameplayInteractions/Avalanche/GameplayCameras）、**遍历驱动式**（UAF）。
-- Mass 独树一帜：Trait 挂 SharedFragment+InstanceFragment，ActivationProcessor 驱动 Start，信号驱动 Tick（非 Running→Tick(0) 重试→NewStateTreeTaskRequired），动态 Processor 按依赖哈希生成，客户端不跑。
-- 上下文注入两路：`SetContextDataByName`（命名）/ `SetCollectExternalDataCallback`（类型描述），所有宿主以 `AreContextDataViewsValid()` 收口。
-- ExecutionExtension 四钩子：GetInstanceDescription / ScheduleNextTick / OnLinkedStateTreeOverridesSet / OnBeginApplyTransition；Mass/Avalanche 用前者，组件宿主用 ScheduleNextTick。
-- 自定义宿主 10 步清单见 §7（customization-guide.md 只链接本文档、不复制）；三路线取舍：组件式/重建式/遍历式。
 - 关键坑：UAF 宿主不调 Stop（UE-240683）；`GetParameters()`/`GetGlobalParameters()` 并存无弃用，5.8 起 Start 推荐 FConstStructView 形态。
-
-## 目录
-
-1. 集成点总览（9 接入点档案 / 实验状态 / 幽灵集成）
-2. 宿主三形态与四要素对照
-3. MassAIBehavior 集成详解
-4. 其余四宿主档案（GameplayInteractions / UAFStateTree / GameplayCameras / Avalanche）
-5. 宿主公共 API 与上下文注入两路
-6. ExecutionExtension 四钩子
-7. 自定义宿主接入：10 步清单与路线取舍
-8. 弃用与版本敏感 API
-9. 关键坑速查
-10. 开放问题
 
 > 分工边界：UStateTreeComponent 组件细节 → `gameplay-state-tree.md`（本文档仅作对照锚）；事件委托/事件队列语义 → `events-async.md`；`customization-guide.md` 只链接 §7 清单、不复制——若发现重复，以本文档为权威。
 
@@ -35,15 +16,15 @@
 
 | # | 集成点 | 插件/模块根（绝对路径） | 宿主形态 | .uplugin 实验状态【源码】 | 一句话 |
 |---|---|---|---|---|---|
-| 1 | MassAIBehavior | `E:\UnrealEngine\UE_5.8\Engine\Plugins\AI\MassAI\Source\MassAIBehavior`（MassAI 插件） | 独立宿主体系（Trait+Processor+Subsystem） | `MassAI.uplugin`：`IsExperimentalVersion: true`，EnabledByDefault=false | Mass 行为层：头文件仍名 `MassStateTree*`（历史更名证据），用 StateTree 驱动 MassEntity 行为 |
-| 2 | GameplayInteractions | `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\GameplayInteractions\Source\GameplayInteractionsModule` | 独立宿主（FGameplayInteractionContext）+ SmartObject 行为定义 | `GameplayInteractions.uplugin`：`IsExperimentalVersion: true` | Smart Object 交互：交互上下文包裹 StateTree 执行 |
-| 3 | UAFStateTree | `E:\UnrealEngine\UE_5.8\Engine\Plugins\Experimental\UAF\UAFStateTree\Source\UAFStateTree`（+ UAFStateTreeEditor / UAFStateTreeUncookedOnly） | 遍历驱动宿主（Trait + AnimNode 双路径） | `UAFStateTree.uplugin`：`IsExperimentalVersion: true`，VersionName "0.1"，Category=Animation | UAF/AnimNext 动画状态树（动画域，实验） |
-| 4 | GameplayCameras | `E:\UnrealEngine\UE_5.8\Engine\Plugins\Cameras\GameplayCameras\Source\GameplayCameras`（Directors 子目录） | 独立宿主（FStateTreeCameraDirectorEvaluator） | `GameplayCameras.uplugin`：`IsExperimentalVersion: true`，EnabledByDefault=true | 相机导演：StateTree 决定每帧激活哪些 Camera Rig |
-| 5 | Avalanche | `E:\UnrealEngine\UE_5.8\Engine\Plugins\VirtualProduction\Avalanche\Source\AvalancheTransition`（主插件多模块：AvalancheTransition/AvalancheSequence/AvalancheCamera/AvalancheTransitionEditor） | 独立宿主（FAvaTransitionBehaviorInstance + FAvaTransitionExecutor） | `Avalanche.uplugin`（FriendlyName="Motion Design"）：**无 IsExperimentalVersion 标记**；EnabledByDefault=false | 虚拟制作转场：UAvaTransitionTree : UStateTree 资产子类驱动场景转场；引用面最重（69 文件） |
-| 6 | MetaHumanCrowd | `E:\UnrealEngine\UE_5.8\Engine\Plugins\MetaHuman\MetaHumanCrowd\Source\MetaHumanCrowd`（Private\Mass） | 节点级扩展（无独立宿主） | `MetaHumanCrowd.uplugin`：`IsExperimentalVersion: true` | 3 个 Mass StateTree 节点：FMetaHumanMassTargetLocationEvaluator + 2 个寻点/寻位 Task |
-| 7 | MassCrowd | `E:\UnrealEngine\UE_5.8\Engine\Plugins\AI\MassCrowd\Source\MassCrowd`（Tasks 子目录） | 节点级扩展（无独立宿主） | `MassCrowd.uplugin`：`IsExperimentalVersion: true` | 2 个 Mass StateTree 任务：FMassCrowdClaimWaitSlotTask / FMassZoneGraphFindWanderTarget |
-| 8 | MassGameplayDebug | `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\MassGameplay\Source\MassGameplayDebug` | 依赖残余（见 §1.3） | `MassGameplay.uplugin`：`IsExperimentalVersion: true` | 调试模块；源码中无任何 "StateTree" 字符串【源码，rg 扫描】 |
-| 9 | StateTreeToolset | `E:\UnrealEngine\UE_5.8\Engine\Plugins\Experimental\Toolsets\StateTreeToolset\Source\StateTreeToolset` | 空壳（见 §1.3） | `StateTreeToolset.uplugin`：`IsExperimentalVersion: true`，EditorOnly、NoRedist | "Toolset for StateTree Inspection"；uplugin 插件级依赖 StateTree，模块代码不含 StateTree API |
+| 1 | MassAIBehavior | `[EngineRoot]\Engine\Plugins\AI\MassAI\Source\MassAIBehavior`（MassAI 插件） | 独立宿主体系（Trait+Processor+Subsystem） | `MassAI.uplugin`：`IsExperimentalVersion: true`，EnabledByDefault=false | Mass 行为层：头文件仍名 `MassStateTree*`（历史更名证据），用 StateTree 驱动 MassEntity 行为 |
+| 2 | GameplayInteractions | `[EngineRoot]\Engine\Plugins\Runtime\GameplayInteractions\Source\GameplayInteractionsModule` | 独立宿主（FGameplayInteractionContext）+ SmartObject 行为定义 | `GameplayInteractions.uplugin`：`IsExperimentalVersion: true` | Smart Object 交互：交互上下文包裹 StateTree 执行 |
+| 3 | UAFStateTree | `[EngineRoot]\Engine\Plugins\Experimental\UAF\UAFStateTree\Source\UAFStateTree`（+ UAFStateTreeEditor / UAFStateTreeUncookedOnly） | 遍历驱动宿主（Trait + AnimNode 双路径） | `UAFStateTree.uplugin`：`IsExperimentalVersion: true`，VersionName "0.1"，Category=Animation | UAF/AnimNext 动画状态树（动画域，实验） |
+| 4 | GameplayCameras | `[EngineRoot]\Engine\Plugins\Cameras\GameplayCameras\Source\GameplayCameras`（Directors 子目录） | 独立宿主（FStateTreeCameraDirectorEvaluator） | `GameplayCameras.uplugin`：`IsExperimentalVersion: true`，EnabledByDefault=true | 相机导演：StateTree 决定每帧激活哪些 Camera Rig |
+| 5 | Avalanche | `[EngineRoot]\Engine\Plugins\VirtualProduction\Avalanche\Source\AvalancheTransition`（主插件多模块：AvalancheTransition/AvalancheSequence/AvalancheCamera/AvalancheTransitionEditor） | 独立宿主（FAvaTransitionBehaviorInstance + FAvaTransitionExecutor） | `Avalanche.uplugin`（FriendlyName="Motion Design"）：**无 IsExperimentalVersion 标记**；EnabledByDefault=false | 虚拟制作转场：UAvaTransitionTree : UStateTree 资产子类驱动场景转场；引用面最重（69 文件） |
+| 6 | MetaHumanCrowd | `[EngineRoot]\Engine\Plugins\MetaHuman\MetaHumanCrowd\Source\MetaHumanCrowd`（Private\Mass） | 节点级扩展（无独立宿主） | `MetaHumanCrowd.uplugin`：`IsExperimentalVersion: true` | 3 个 Mass StateTree 节点：FMetaHumanMassTargetLocationEvaluator + 2 个寻点/寻位 Task |
+| 7 | MassCrowd | `[EngineRoot]\Engine\Plugins\AI\MassCrowd\Source\MassCrowd`（Tasks 子目录） | 节点级扩展（无独立宿主） | `MassCrowd.uplugin`：`IsExperimentalVersion: true` | 2 个 Mass StateTree 任务：FMassCrowdClaimWaitSlotTask / FMassZoneGraphFindWanderTarget |
+| 8 | MassGameplayDebug | `[EngineRoot]\Engine\Plugins\Runtime\MassGameplay\Source\MassGameplayDebug` | 依赖残余（见 §1.3） | `MassGameplay.uplugin`：`IsExperimentalVersion: true` | 调试模块；源码中无任何 "StateTree" 字符串【源码，rg 扫描】 |
+| 9 | StateTreeToolset | `[EngineRoot]\Engine\Plugins\Experimental\Toolsets\StateTreeToolset\Source\StateTreeToolset` | 空壳（见 §1.3） | `StateTreeToolset.uplugin`：`IsExperimentalVersion: true`，EditorOnly、NoRedist | "Toolset for StateTree Inspection"；uplugin 插件级依赖 StateTree，模块代码不含 StateTree API |
 
 ### 1.2 实验状态横切事实
 

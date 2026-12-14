@@ -1,31 +1,15 @@
 # StateTree 全局坑索引（Pitfalls）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 - **线程安全完全由用户负责**：并发防护（MRSW 访问探测器）只在 DO_CHECK 构建存在，Shipping 下误用就是真实数据竞争。
-- **队列溢出静默丢数据**：事件队列上限 64、TransitionRequests 上限 32，超限只打日志，不抛错不排队。
 - **事件生命周期 = 一次转换处理阶段**；组件宿主事件驱动默认 1 帧延迟；`bConsumeEventOnSelect` 默认 true 会"抢"事件。
-- **一组硬限制**：状态深度 `MaxStates=8`、同帧重规划 `MaxIterations=5`、绑定间接偏移/动态数组索引 uint16。
 - **绑定是拷贝语义**；条件/Consideration 实例数据在同一资产所有使用处共享——改它 = 竞态。
 - **宿主层大量静默失败**：`SendStateTreeEvent`、Linked overrides Schema 校验、Shipping 下 Link 失败都只留日志。
 - **弃用壳与陈旧注释会骗人**：照抄弃用消息/注释可能编不过或解析失败（见「疑似引擎缺陷」节）。
-- **调试三宏 Shipping/Test 全 0**（game 配置；UEFN Shipping-Editor 例外，见 debugging-trace.md §2）；Trace 与资产编译版本强绑定，重编译后旧 Trace 事件被丢弃。
 - **真实多线程行为无自动化测试覆盖**；16 项测试盲区见「测试盲区」表。
-- 证据约定：`NN-xxx.md §n` = 调研报告（C:\Users\TireflyPC\.agents\tmp\state-tree-research\）小节；源码根 = E:\UnrealEngine\UE_5.8\。
-
-## 目录
-1. 状态机语义
-2. 生命周期
-3. 事件与异步
-4. 绑定与数据
-5. 组件与宿主
-6. 编辑器与资产
-7. 调试
-8. 性能与线程
-9. 疑似引擎缺陷（未验证）
-10. 测试盲区
-11. 开放问题
+- 证据约定：`NN-xxx.md §n` = 调研报告（~/.agents/tmp/state-tree-research\）小节；源码根 = [EngineRoot]\。
 
 ## 1. 状态机语义
 
@@ -298,23 +282,23 @@
 - **UBTTask_RunDynamicStateTree::TickTask 无效引用分支缺 return（疑似，未验证）**
   现象：`if (!StateTreeRef.IsValid()) { FinishLatentTask(Failed); }` 后无 return，继续 `*StateTreeRef.GetStateTree()` 解引用构造 Context（参数 TNotNull，预期 ensure 崩溃）；正常流程 ExecuteTask 已拦截，触发窗口窄。
   规避：派生/极端用法自行加引用检查；勿在 latent 运行中清空引用。
-  证据：07-gameplay-state-tree.md §6.1/§8.2-3；E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule\Private\BehaviorTree\Tasks\BTTask_RunDynamicStateTree.cpp L78-88。
+  证据：07-gameplay-state-tree.md §6.1/§8.2-3；[EngineRoot]\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule\Private\BehaviorTree\Tasks\BTTask_RunDynamicStateTree.cpp L78-88。
 - **FStateTreePropertyRef::GetMutablePtrTuple 5 参调 4 参（疑似，未验证）**
   现象：StateTreePropertyRef.h L172 调 `PropertyRefHelpers::GetMutablePtrTupleToProperty` 传 5 实参，现行重载只 4 参（L85，弃用重载 L71 同）；按模板实例化规则，引擎内零实例化故 5.8.0 Release 可编过，用户一旦调用（含 `TStateTreePropertyRef<T>::GetMutablePtrTuple` L269-272 转发）即编译错误【推断：5.8 重构漏改残骸；未编译验证】。
   规避：改用 `GetPtrTupleFromStrongExecutionContext` 或逐类型 `GetMutablePtr<T>`；详见 property-bindings.md §5.5。
-  证据：05-property-bindings.md §6.1/§8.2-1；E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\Public\StateTreePropertyRef.h L172/L85/L71。
+  证据：05-property-bindings.md §6.1/§8.2-1；[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\Public\StateTreePropertyRef.h L172/L85/L71。
 - **UAF 宿主不调用树 Stop（UE-240683）（疑似，未验证）**
   现象：`FStateTreeTrait::FInstanceData::Destruct` 的 Stop 逻辑整段注释，@TODO UE-240683——动画域宿主没有干净的树停止路径。
   规避：UAF 下任务依赖 ExitState 清理需自行评估兜底。
-  证据：11-integrations.md §6.1；E:\UnrealEngine\UE_5.8\Engine\Plugins\Experimental\UAF\UAFStateTree\Source\UAFStateTree\Private\AnimStateTreeTrait.cpp L33-72。
+  证据：11-integrations.md §6.1；[EngineRoot]\Engine\Plugins\Experimental\UAF\UAFStateTree\Source\UAFStateTree\Private\AnimStateTreeTrait.cpp L33-72。
 - **OnPreCookStateTreeAsset "类型笔误"实为非缺陷（疑似笔误，未验证是否本意）**
   现象：StateTreeDelegates.cpp L45 用 `FOnStateTreeAssetLoaded` 类型定义 `OnPreCookStateTreeAsset`——delegate 宏展开为同一 `TDelegate` typedef 而等效，行为无差；阅读源码勿误判为两个变量。
   规避：检索/重构时按同一 typedef 理解。
-  证据：06-events-async.md §6.13；E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\Private\StateTreeDelegates.cpp L45。
+  证据：06-events-async.md §6.13；[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\Private\StateTreeDelegates.cpp L45。
 - **FExecutionRuntimeData 疑似零引用遗留类型（疑似，未验证）**
   现象：StateTreeModule/GameplayStateTreeModule/MassAIBehavior 范围 grep 零引用（仅测试内 `FExecutionRuntimeDataType` typedef 同名概念）；运行时真实结构是 `FExecutionRuntimeInfo`+`FInstanceContainer`；全 Engine\Plugins 扫描超时未完成。
   规避：勿基于该类型写代码；以 `FExecutionRuntimeInfo` 为准。
-  证据：03-instance-data.md §6.8/§8.4-2；E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\Public\StateTreeExecutionRuntimeDataTypes.h L17-27。
+  证据：03-instance-data.md §6.8/§8.4-2；[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\Public\StateTreeExecutionRuntimeDataTypes.h L17-27。
 - **源码陈旧注释/文案错位清单（疑似，未验证修复意愿）**
   现象（引擎源）：`CalculateEstimatedMemoryUsage` 把 `DefaultInstanceData.GetStruct(0)` 注释为 "Exec state"，但编译布局索引 0 是首个 Evaluator 实例（02 §6.7）；StateTreeAsyncExecutionContext.h L52 注释 `CreateStrongContext()` 实际 API 是 `MakeStrongExecutionContext()`（05 §6.6）；`UpdateBindingsInstanceStructs` 弃用消息的替代名 UpdateEditorBindings 在 5.8 公开 API 不存在，现行 `UpdateBindings()`（08 §6.14，注意与 09 §7 记录矛盾，见开放问题）。
   现象（测试源，引用"注释意图"以断言为准，12-tests.md §6.13）：StateTreeTest.cpp:1687 断言消息 "Tree should be running" 实际期望 Stopped、:1333/:1531 Tick/Stop 返回值消息误标、:2063-2069 注释图与任务挂载不符；StateTreeLinkedStateTest.cpp:1053 断言方向相反、:1260-1261 Task3/Task4 赋值笔误；StateTreeWeakContextTest.cpp:195 重置错误旗标、:648 任务名与挂载状态不符；StateTreeRunParallelStateTreeTaskTest.cpp:83/:92/:431/:917 注释过时/误标。

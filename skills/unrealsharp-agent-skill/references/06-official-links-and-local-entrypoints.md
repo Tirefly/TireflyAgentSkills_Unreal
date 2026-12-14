@@ -1,7 +1,5 @@
 # Official Links And Local Entrypoints
 
-> 路径一律按“相对当前工作区”解析。Skill 本体住在 `~/.agents/skills/` 下，与工程目录没有稳定相对关系，故本文件全部使用工作区相对路径而不是链接。
-
 ## 官方文档
 
 - UnrealSharp 官网：<https://www.unrealsharp.com/>
@@ -101,10 +99,3 @@
 - `Script/`（业务 C# 源码）
 - `Intermediate/UnrealSharp/UHT/<TargetType>/<Module>/`（glue 工程与 `*.generated.cs`，**生成物，勿提交**）
 - `Binaries/Managed/net10.0/`（托管装配与 `*.LoadOrder.json`）
-
-## 快速用法建议
-
-- 只想回答“这个功能归哪一层”：先看本文件。
-- 只想回答“为什么启动阶段会调 dotnet”：再看 [02-build-generation-and-hot-reload.md](./02-build-generation-and-hot-reload.md)。
-- 只想回答“某个生成错误该先看哪里”：再看 [05-troubleshooting-and-diagnostics.md](./05-troubleshooting-and-diagnostics.md)。
-- 只想回答“怎么挂调试器 / 断点为什么不好使”：再看 [07-debugging-and-ide-workflow.md](./07-debugging-and-ide-workflow.md)。

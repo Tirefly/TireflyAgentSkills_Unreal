@@ -99,7 +99,7 @@ tag 文本按 `.` 切分建树（`GT/Private/GameplayTagsManager.cpp:1250` 注�
 
 `UE_DECLARE_GAMEPLAY_TAG_EXTERN` 展开为裸 `extern`，**无 `dllexport`**（`GT/Public/NativeGameplayTags.h:31`），跨模块引用该变量报 **LNK2001**。
 
-tag 专属的写法规则（手写模块导出宏）在 [authoring.md](authoring.md)「模块导出宏」。**通用原理**（"公共调用面符号要不要带导出宏"，适用于任何非内联符号）本体住在 `unreal-development-workflow` 的「引擎机制事实」节，本文不复制。
+跨模块导出见[引擎证据](../../unreal-development-workflow/references/engine-notes.md)。原生 tag 的声明写法见 [authoring.md](authoring.md)。
 
 ## 悬空引用捕获
 

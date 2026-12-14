@@ -1,40 +1,18 @@
 # StateTree 资产结构与类型（UStateTree · FCompactStateTree* · Link · Reference · 枚举）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
-- `UStateTree : UDataAsset` 是双格式资产：`EditorData`（WITH_EDITORONLY_DATA，编辑期）+ 编译产物本体（Schema 实例、Frames/States/Transitions/Nodes、四套实例容器、三套 ID 映射、Parameters、Extensions、TaskCompletionDispatchers）。
-- 运行可用判定只有 `IsReadyToRun()` = `States.Num()>0 && CompileStatus==Executable && PropertyBindings.IsValid()`；`ECompileStatus` 默认构造值是 **Link**（≠编译完成，是待链接信号）。
-- `Nodes`（`FInstancedStructContainer`）是 Evaluators/Conditions/Considerations/Tasks/PropertyFunctions **混排容器**，切片常量（EvaluatorsBegin/Num 等）是唯一正确遍历方式。
 - 三套 ID↔索引映射的运行时查询全是**线性 FindByPredicate（O(n)）**，高频调用必须缓存结果。
-- `FCompactStateTreeState` 有 **18 个 `uint8:1` 位标志**（4 个 tick 位无 UPROPERTY，由 Link 阶段 `UpdateRuntimeFlags()` 重算以支持 hotfix）。
-- Link 五步：`ValidateInstanceData` → `LinkExternalData`（`FStateTreeLinker`）→ `UpdateRuntimeFlags` → `PatchBindings` → Executable；`ExternalDataDescs` 是 Transient，不序列化。
 - ⚠️ `FStateTreeReferenceOverrides` 运行时匹配实为 `MatchesTag` **层级匹配**，与结构注释 "exact match" 矛盾；首条命中生效、表序敏感。
-- Parameters 四层：资产默认 → Reference 覆盖 → Start 注入 → InstanceStorage；**[5.8 变更]** 弃用 `SetGlobalParameters(FInstancedPropertyBag)` 与 `FCompactStateTreeParameters` 成员直访。
-- `FStateTreeCustomVersion` 整体 UE_DEPRECATED 但 GUID 仍注册生效（20 枚举项，LatestVersion=19）；`LatestCustomAssetSavedVersion=1` 是资产级重存提示线。
 - 枚举正名：树级 `EStateTreeRunStatus`、任务级 `UE::StateTree::ETaskCompletionStatus`；**`EStateTreeCompletionStatus` 在 5.8 源码中不存在**。
-
-## 目录
-
-1. [证据约定与文档分工](#1-证据约定与文档分工)
-2. [UStateTree 资产结构全解](#2-ustatetree-资产结构全解)
-3. [编译产物结构逐字段（FCompactStateTree\*）](#3-编译产物结构逐字段fcompactstatetree)
-4. [Link 流程（UStateTree::Link）](#4-link-流程ustatetreelink)
-5. [Linked / LinkedAsset / Subtree 机制](#5-linked--linkedasset--subtree-机制)
-6. [FStateTreeReference 参数化引用](#6-fstatetreereference-参数化引用)
-7. [Parameters 与 GlobalParameters 四层体系](#7-parameters-与-globalparameters-四层体系)
-8. [序列化兼容锚点：FStateTreeCustomVersion 与 CustomAssetSavedVersion](#8-序列化兼容锚点fstatetreecustomversion-与-customassetsavedversion)
-9. [关键枚举全集](#9-关键枚举全集)
-10. [辅助类型与设置](#10-辅助类型与设置)
-11. [弃用 API 单列表](#11-弃用-api-单列表)
-12. [开放问题](#12-开放问题)
 
 ## 1. 证据约定与文档分工
 
 - 源码根缩写（下文引用均相对此根）：
-  - **RM** = `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule`
-  - **EM** = `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeEditorModule`
+  - **RM** = `[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule`
+  - **EM** = `[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeEditorModule`
 - 证据标注：【源码】= 本机 5.8.0 源码直接证实（附相对路径+行号）；【推断】= 由证据合理推断；【未证实】= 无本地证据，汇入 §12。
 - **本文档分工边界**：编译管线怎么跑（两段编译/FCompilerManager/dirty 状态机）→ `editor.md`；绑定编译细节 → `property-bindings.md`；节点基类虚函数契约 → `nodes-builtin.md`；实例数据序列化与运行时布局 → `instance-data.md`；执行语义 → `runtime-execution.md`。本文档写**数据契约与 Link**。
 
@@ -280,7 +258,7 @@ WITH_EDITORONLY_DATA：`Name`（链接时状态名，报错用）/ `ID`（FGuid�
 
 | 层 | 载体 | 关键点 |
 |---|---|---|
-| 1. 资产默认 | `UStateTree::Parameters`（FInstancedPropertyBag，UPROPERTY） | 编译期整包拷贝自 EditorData 根参数；`StateTree->ParameterDataType` 由 `Schema->GetGlobalParameterDataType()` 决定（`EStateTreeParameterDataType`）。`ExternalGlobalParameterData` 模式下参数值由执行上下文外部提供，绑定源 DataHandle 用 `ExternalGlobalParameterData`；5.8 引擎内唯一 Schema 先例是实验插件 UAFStateTree 的 `UAnimNextStateTreeSchema`【源码 E:\UnrealEngine\UE_5.8\Engine\Plugins\Experimental\UAF\UAFStateTree\Source\UAFStateTree\Private\AnimNextStateTreeSchema.cpp L50】 |
+| 1. 资产默认 | `UStateTree::Parameters`（FInstancedPropertyBag，UPROPERTY） | 编译期整包拷贝自 EditorData 根参数；`StateTree->ParameterDataType` 由 `Schema->GetGlobalParameterDataType()` 决定（`EStateTreeParameterDataType`）。`ExternalGlobalParameterData` 模式下参数值由执行上下文外部提供，绑定源 DataHandle 用 `ExternalGlobalParameterData`；5.8 引擎内唯一 Schema 先例是实验插件 UAFStateTree 的 `UAnimNextStateTreeSchema`【源码 [EngineRoot]\Engine\Plugins\Experimental\UAF\UAFStateTree\Source\UAFStateTree\Private\AnimNextStateTreeSchema.cpp L50】 |
 | 2. 引用覆盖 | `FStateTreeReference::Parameters` + `PropertyOverrides` | `SyncParameters()` 迁移 bag 保留覆盖（→ §6）；`GetGlobalParameters()` 惰性 `ConditionallySyncParameters()` 自动修复 |
 | 3. 启动注入 | `FStartParameters.InitialGlobalParameters`（执行模块） | 组件宿主传 `StateTreeRef.GetGlobalParameters()`；此处只记锚点 → runtime-execution.md |
 | 4. 实例存储 | `FStateTreeInstanceStorage::GlobalParameters`（FInstancedStruct，Transient，RM\Public\StateTreeInstanceData.h L424-426） | `SetGlobalParameters(FConstStructView)` 存拷贝；**[5.8 变更]** `SetGlobalParameters(const FInstancedPropertyBag&)` 重载弃用【源码 RM\Public\StateTreeInstanceData.h L335-351】。并树任务 `FStateTreeRunParallelStateTreeTask` 启动子树前校验 bag 结构一致再注入 |

@@ -1,36 +1,18 @@
 # GameplayStateTreeModule：组件宿主、AI 集成与 BT 桥接
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
-- `GameplayStateTreeModule` 是 StateTree 官方 AI/Gameplay 宿主层：2 个组件（`UStateTreeComponent`/`UStateTreeAIComponent`）+ 2 个 Schema + 2 个内置 AI Task（MoveTo/RunEnvQuery）+ 2 个 BT 桥接任务；单向依赖 `StateTreeModule`，另依赖 AIModule/GameplayTasks/NavigationSystem。
-- `UStateTreeComponent : UBrainComponent + IGameplayTaskOwnerInterface + IStateTreeSchemaProvider`；Start/Tick/Stop 每次即时构造 `FStateTreeExecutionContext`，`CurrentlyRunningExecContext` + `TGuardValue` 防重入；ScheduledTick 可让组件整帧休眠（2 个进程级 CVar + Schema 三态策略）。
 - 归属结论：5.8 源码与官方 API 文档（5.2 起各版本页面）一致，`UStateTreeComponent` 属 `GameplayStateTreeModule`；**不存在"5.8 才迁入"的变迁**。
-- Context 链路：组件 virtual `UStateTreeComponent::SetContextRequirements` → `UStateTreeComponentSchema::SetContextRequirements`（static）→ Schema virtual `SetContextData` → `FStateTreeExecutionContext::AreContextDataViewsValid`；外部数据走 `CollectExternalData` 回调（内置支持 WorldSubsystem/ActorComponent/Pawn/AIController/Actor 五族）。
 - 完成语义：5.8 **不存在** `RunningStateTreeBehaviorStatus`；实际为 `EStateTreeRunStatus` + `UStateTreeComponent::OnStateTreeRunStatusChanged` + 异步任务 `FinishTask` 缓冲（tick 外调用缓冲到下一次 tick）。
 - 引擎内 `OnStateTreeRunStatusChanged` 与 `UBTTask_RunDynamicStateTree::SetDynamicStateTree` 无使用者（四插件扫描范围内，见「开放问题」4）；本模块无自动化测试覆盖（StateTreeTestSuite 不依赖本模块）。
-
-## 目录
-
-1. 模块定位与源码地图
-2. UStateTreeComponent 生命周期（宿主运行模型）
-3. Context 注入与外部数据链路
-4. 模块内 Schema 与 Context 槽
-5. 内置 AI Task（全模块仅 2 个）
-6. BT 桥接
-7. 完成语义与状态通知
-8. BP 库与周边
-9. 版本敏感点与弃用 API
-10. 常见坑
-11. 交叉引用与分工边界
-12. 开放问题
 
 ## 1. 模块定位与源码地图
 
 ### 1.1 模块归属与依赖
 
-- 模块根：`E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule\`；下文 `【源码 文件】` 均相对此根，模块外文件用引擎根相对路径。
+- 模块根：`[EngineRoot]\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule\`；下文 `【源码 文件】` 均相对此根，模块外文件用引擎根相对路径。
 - `GameplayStateTree.uplugin`："StateTree for AI/Gameplay Behaviors"，插件级依赖 StateTree 插件。
 - Build.cs 9 个 Public 依赖：`AIModule`、`Core`、`CoreUObject`、`Engine`、`GameplayTags`、`GameplayTasks`、`NavigationSystem`、`PropertyBindingUtils`、`StateTreeModule`【源码 `GameplayStateTreeModule.Build.cs` L14-26】。
 - 依赖方向单向：本模块 → `StateTreeModule`（运行时核心），反向不存在；无 `WITH_EDITOR` 条件依赖，编译面恒定。

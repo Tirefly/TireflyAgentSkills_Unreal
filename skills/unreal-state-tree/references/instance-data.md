@@ -1,41 +1,15 @@
 # StateTree 实例数据与评估作用域（Instance Data & Evaluation Scope）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
 - `FStateTreeInstanceData` 是对外 USTRUCT 薄句柄，唯一成员 `TSharedRef<FStateTreeInstanceStorage>`；Storage 可 bitwise relocate、可安全 move，跨生命周期引用走 `TStateTreeInstanceDataStructRef`（TWeakPtr）。
-- `FStateTreeInstanceStorage` 持有 12 个运行时字段 + 1 个 `WITH_STATETREE_DEBUG` 条件字段；"ActiveStates" 不是 Storage 直接字段，实际在 `ExecutionState.ActiveFrames[].ActiveStates`（定长 `MaxStates=8`）。
-- 三种容器职责：`FInstancedStructContainer`（StructUtils 主缓冲）→ `FInstanceContainer`（StateTree 薄包装，ExecutionRuntimeData/默认值容器）→ `FEvaluationScopeInstanceContainer`（不拥有内存、外部提供栈内存、move-only）。
-- InstanceStructs 帧布局由执行上下文维护：公共前缀校验 + `ShrinkTo` + `Append`（临时实例 Memswap 移入正式存储）。
-- 评估作用域内存（条件/consideration/property function 实例）编译期由 `FMemoryRequirementBuilder` 算需求并缓存于 State/Transition/UStateTree 四处；运行期 `FMemory_Alloca_Aligned` 栈分配 + Push/Pop 缓存栈；布局 `[FItem 表][TableEndTag][struct+EndTag]×N`；UObject 默认值复制进 TransientPackage。
 - 并发无真锁：`UE_MT_DECLARE_MRSW_RECURSIVE_ACCESS_DETECTOR`（DO_CHECK 门控探测器）+ AutoRTFM ONABORT 回滚；唯一真锁是 SharedInstanceData 的 `FTransactionallySafeRWLock` + per-thread 副本。
-- 序列化走 `FStateTreeInstanceStorageCustomVersion`（GUID 60C4F0DE-…），**仅支持 `FArchive::IsModifyingWeakAndStrongReferences()` 场景，不是通用存档路径**。
-- POD 宏迁移 **[5.8 变更]**：`STATETREE_POD_INSTANCEDATA` 弃用 → `UE_STATETREE_CONSTRUCTED/ZEROED_TRIVIALLY_COPIED_NO_DESTRUCTOR_INSTANCEDATA`。
-- `FExecutionRuntimeData`（StateTreeExecutionRuntimeDataTypes.h）疑似零引用遗留；运行时真实结构是 `FExecutionRuntimeInfo` + `FInstanceContainer`。
-
-## 目录
-
-- [1. 源码地图与命名澄清](#1-源码地图与命名澄清)
-- [2. 三层抽象：Data / Storage / Container](#2-三层抽象data--storage--container)
-- [3. FStateTreeInstanceData（对外句柄）](#3-fstatetreeinstancedata对外句柄)
-- [4. FStateTreeInstanceStorage 逐字段](#4-fstatetreeinstancestorage-逐字段)
-- [5. InstanceStructs 帧布局与重排算法](#5-instancestructs-帧布局与重排算法)
-- [6. 评估作用域内存（Evaluation Scope Memory）](#6-评估作用域内存evaluation-scope-memory)
-- [7. ExecutionRuntimeData（执行运行期容器）](#7-executionruntimedata执行运行期容器)
-- [8. SharedInstanceData（每线程副本）](#8-sharedinstancedata每线程副本)
-- [9. 并发约定](#9-并发约定)
-- [10. 序列化与 GC](#10-序列化与-gc)
-- [11. 实例数据类型特征宏（POD 迁移）](#11-实例数据类型特征宏pod-迁移)
-- [12. 弃用 API 单列表](#12-弃用-api-单列表)
-- [13. 注意事项与坑](#13-注意事项与坑)
-- [14. 开放问题](#14-开放问题)
-
----
 
 ## 1. 源码地图与命名澄清
 
-源码根（本节所有相对引用基于此）：`E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\`
+源码根（本节所有相对引用基于此）：`[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\`
 
 | 文件（绝对路径后缀） | 核心类型 | 职责 |
 |---|---|---|
@@ -45,7 +19,7 @@
 | `Public\StateTreeEvaluationScopeInstanceContainer.h` / `Private\StateTreeEvaluationScopeInstanceContainer.cpp` | `UE::StateTree::InstanceData::FEvaluationScopeInstanceContainer`、`FMemoryRequirementBuilder`、`FEvaluationScopeMemoryRequirement`（定义于 `Public\StateTreeTypes.h` L517-530） | 评估作用域临时容器（外部内存、栈分配） |
 | `Public\StateTreeExecutionRuntimeDataTypes.h`（30 行） | `UE::StateTree::InstanceData::FExecutionRuntimeData` | 仅一个"StateTreeKey + Instances 容器"结构，5.8 运行时代码零引用（见 §7） |
 | 交叉依赖 | `Public\StateTree.h`（DefaultInstanceData/DefaultEvaluationScopeInstanceData/SharedInstanceData 等）、`Public\StateTreeTypes.h`（EStateTreeDataSourceType/POD 宏）、`Public\StateTreeExecutionTypes.h`（FStateTreeExecutionState/FStateTreeExecutionFrame）、`Private\StateTreeExecutionContext.cpp`（布局重排与作用域使用方）、`Private\StateTree.cpp`（GetSharedInstanceData/编译期缓存） | — |
-| 引擎 Core | `E:\UnrealEngine\UE_5.8\Engine\Source\Runtime\Core\Public\Misc\MTAccessDetector.h` | `FMRSWRecursiveAccessDetector`（并发探测器实现） |
+| 引擎 Core | `[EngineRoot]\Engine\Source\Runtime\Core\Public\Misc\MTAccessDetector.h` | `FMRSWRecursiveAccessDetector`（并发探测器实现） |
 
 命名澄清（任务书名称 → 实际类型）【源码】：
 

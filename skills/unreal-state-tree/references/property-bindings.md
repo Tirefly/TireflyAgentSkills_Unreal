@@ -1,38 +1,18 @@
 # StateTree 属性绑定与 PropertyRef（UE 5.8）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
-- 属性绑定分三层：**①底座**=独立插件 PropertyBindingUtils（Beta）的 `FPropertyBindingPath`/`FPropertyBindingBindingCollection`/`EPropertyCopyType`；**②序列化产物**=`FStateTreePropertyBindings`（继承 BindingCollection）持有 `SourceStructs`/`PropertyPathBindings`/`PropertyReferencePaths`/`CopyBatches`；**③运行时解析**=`UStateTree::Link()` 内 `PatchBindings()`+`ResolvePaths()` 把编辑态绑定变成 uint16 间接链+`FPropertyBindingCopyInfo` 批量拷贝指令。
-- 执行期 `FStateTreeExecutionContext::CopyBatchInternal` 按时机批量 `CopyProperty`：EnterState/Tick/ExitState；任务可关 `bShouldCopyBoundPropertiesOnTick`/`bShouldCopyBoundPropertiesOnExitState`；条件/consideration 测后 `ResetObjects` 清 UObject 引用。
-- 绑定是**值拷贝**（单向快照，无观察者）；soft/weak/lazy object 互拷走 `CopyComplex` 不解引用；`FStateTreeStructRef` 拷指针（仅正向）；偏移与数组索引均限 uint16（结构内 64KB 之外的属性不可绑定）。
-- `FStateTreePropertyRef` 只存 `FStateTreeIndex16 RefAccessIndex`；**[5.8 变更]** 异步取值弃用 `FStateTreePropertyRefExternalHandle`，改 `MakeWeakExecutionContext()` → `MakeStrongExecutionContext()` → `GetPtrTupleFromStrongExecutionContext()`，官方范本 `FStateTreeRunEnvQueryTask`（§5.4）。
 - ⚠ **[5.8 变更]** `FStateTreePropertyRef::GetMutablePtrTuple` 为疑似编译死代码（5 参调 4 参，全引擎零实例化；Release 可编过、用户调用即报错）——改用 `GetPtrTupleFromStrongExecutionContext` 或逐类型 `GetMutablePtr`（§5.5）。
-- 参数绑定链：`UStateTree::Parameters`（FInstancedPropertyBag）→ `FStartParameters::InitialGlobalParameters` 严格校验失败回退资产默认值 → `FStateTreeInstanceStorage::GlobalParameters`（Transient）；`FExternalGlobalParameters` 按 hash 注入外部内存，**linked tree 不支持**（§6）。
-- 编辑器↔运行时类名对照（防混淆）：`FStateTreeEditorPropertyBindings`↔`FStateTreePropertyBindings`、`FStateTreePropertyBindingCompiler`↔`ResolvePaths`/`PatchBindings`、`FStateTreeBindingLookup`↔`IStateTreeBindingLookup`（§7）。
-
-## 目录
-
-- [1. 源码地图与证据约定](#1-源码地图与证据约定)
-- [2. 三层数据流：编辑态绑定 → 拷贝指令](#2-三层数据流编辑态绑定--拷贝指令)
-- [3. 运行时拷贝执行](#3-运行时拷贝执行)
-- [4. CopyType 判定规则与共享语义](#4-copytype-判定规则与共享语义)
-- [5. FStateTreePropertyRef 属性引用](#5-fstatetreepropertyref-属性引用)
-- [6. 参数绑定链](#6-参数绑定链)
-- [7. 编辑器↔运行时类名对照表](#7-编辑器运行时类名对照表)
-- [8. 弃用 API 列表](#8-弃用-api-列表)
-- [9. 常见坑速查](#9-常见坑速查)
-- [10. 交叉文档](#10-交叉文档)
-- [开放问题](#开放问题)
 
 ## 1. 源码地图与证据约定
 
 路径缩写（引用格式 `缩写\相对路径 L行号`，均为本机 5.8 源码，行号以 CL 55116800 为准、升级后可能漂移）：
 
-- **ST** = `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\`
-- **PBU** = `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\PropertyBindingUtils\Source\PropertyBindingUtils\`
-- **GST** = `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule\`
+- **ST** = `[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\`
+- **PBU** = `[EngineRoot]\Engine\Plugins\Runtime\PropertyBindingUtils\Source\PropertyBindingUtils\`
+- **GST** = `[EngineRoot]\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule\`
 
 | 文件 | 核心类型 | 职责 |
 |---|---|---|
@@ -45,7 +25,7 @@
 | `PBU\Public\PropertyBindingBindingCollection.h` / `Private\…cpp` | `FPropertyBindingBindingCollection` | ResolvePaths/CopyProperty/ResetObjects 拷贝引擎 |
 | `PBU\Public\PropertyBindingDataView.h` / `PropertyBindingTypes.h` | `FPropertyBindingDataView`、`EPropertyBindingPropertyAccessType`、`GetPropertyCompatibility` | 视图/间接访问类型/兼容性 |
 
-归属澄清：PropertyBindingUtils 是独立插件（非任务早期猜测的 `Engine\Plugins\Runtime\PropertyBinding`，该目录 5.8 不存在）；`ST\StateTreeModule.Build.cs` L77 将其列为 Public 依赖、L83 将 PropertyPath 列为 Private。【源码，`E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\PropertyBindingUtils\PropertyBindingUtils.uplugin`，IsBetaVersion=true】
+归属澄清：PropertyBindingUtils 是独立插件（非任务早期猜测的 `Engine\Plugins\Runtime\PropertyBinding`，该目录 5.8 不存在）；`ST\StateTreeModule.Build.cs` L77 将其列为 Public 依赖、L83 将 PropertyPath 列为 Private。【源码，`[EngineRoot]\Engine\Plugins\Runtime\PropertyBindingUtils\PropertyBindingUtils.uplugin`，IsBetaVersion=true】
 
 ## 2. 三层数据流：编辑态绑定 → 拷贝指令
 

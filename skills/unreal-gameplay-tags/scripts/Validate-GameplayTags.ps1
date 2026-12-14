@@ -3,48 +3,10 @@
 .SYNOPSIS
 	扫描 Unreal 项目的 GameplayTag 声明，按 unreal-gameplay-tags 规范输出违规报告。只读、零副作用。
 
-.DESCRIPTION
-	扫描源：
-	  - <ProjectRoot>/Config/DefaultGameplayTags.ini
-	  - <ProjectRoot>/Config/Tags/**/*.ini        （递归；引擎固定搜索路径）
-	  - <ProjectRoot>/Source/**/*.{h,cpp}
-	  - <ProjectRoot>/Plugins/**/Source/**/*.{h,cpp}   （可用 -SkipPlugins 关闭）
-
-	检查项见 references/governance.md「校验脚本」。
-
-.PARAMETER ProjectRoot
-	Unreal 项目根目录（含 .uproject 的那一层）。
-
-.PARAMETER Roots
-	允许的根段清单（tag 首段）。多根项目用这个——按规范"一个根一个消费角色"，常规形态是多个根。
-	与 -Namespace 二选一；两者都给时 -Roots 优先。两者都不给则不检查首段。
-
-.PARAMETER Namespace
-	单一根前缀（tag 首段）。仅适用于"整个项目共用一个前缀"的单根项目；多根项目请用 -Roots。
-
-.PARAMETER MaxDepth
-	段数上限，默认 4。
-
-.PARAMETER ProbeDomain
-	允许作为根段的生命周期类名，默认 Probe。该名出现在段 1 时不算违规，出现在段 2 及之后算违规。
-
-.PARAMETER ForbiddenSegments
-	不得作为层级段的词（生命周期/阶段类）。默认见参数声明。
-
-.PARAMETER SkipPlugins
-	不扫描 Plugins 目录。
-
-.PARAMETER SkipNativeScan
-	不扫描 C++ 原生声明。
-
 .EXAMPLE
-	pwsh -File Validate-GameplayTags.ps1 -ProjectRoot E:\Projects_Dev\MyGame -Roots TcsEvent,DamageFlowKey,Attribute
-
-.EXAMPLE
-	pwsh -File Validate-GameplayTags.ps1 -ProjectRoot E:\Projects_Dev\MyGame -Namespace Tcs
-
+	pwsh -File Validate-GameplayTags.ps1 -ProjectRoot . -Roots FlowKey,FlowTemplate,Item,Probe
 .NOTES
-	退出码：0 = 无 Error；1 = 有 Error；2 = 参数或路径问题。
+	多根参数可用逗号分隔。仅校验单行声明。0 无错误，1 违规，2 输入缺失。
 #>
 
 [CmdletBinding()]
@@ -121,26 +83,57 @@ function Get-RelativePath
 	return $Path
 }
 
-# 常量名与 tag 文本的对应判据：去掉前导 Tag 与全部分隔符后应逐字相等
-function Get-NormalizedTagToken
+$Roots = @($Roots | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+function Test-Redirects
 {
-	param([string]$Text)
-
-	$normalized = $Text.ToLowerInvariant() -replace '[._\-]', ''
-
-	if ($normalized.StartsWith('tag'))
+	param([string[]]$Paths, [string]$DefaultPath)
+	$redirects = @{}
+	$edges = New-Object System.Collections.Generic.List[object]
+	foreach ($file in $Paths)
 	{
-		$normalized = $normalized.Substring(3)
+		$section = ''
+		$index = 0
+		$expected = if ($file -eq $DefaultPath) { 'GameplayTagsSettings' } else { 'GameplayTagsList' }
+		foreach ($line in Get-Content -LiteralPath $file -Encoding UTF8)
+		{
+			$index++
+			if ($line -match '^\s*\[([^\]]+)\]') { $section = $Matches[1]; continue }
+			if ($line -notmatch '^\s*\+?GameplayTagRedirects\s*=') { continue }
+			$at = "$(Get-RelativePath $ProjectRoot $file):$index"
+			if ($section -ne "/Script/GameplayTags.$expected")
+			{
+				Add-Issue Error 'R1-节名' 'Redirect' "预期节名 /Script/GameplayTags.$expected" $at
+			}
+			$old = [regex]::Match($line, '(?i)\bOldTagName\s*=\s*"([^"]+)"').Groups[1].Value
+			$new = [regex]::Match($line, '(?i)\bNewTagName\s*=\s*"([^"]+)"').Groups[1].Value
+			if (-not $old -or -not $new)
+			{
+				Add-Issue Error 'R2-缺名称' 'Redirect' '需要单行的 OldTagName 和 NewTagName' $at
+				continue
+			}
+			if ($redirects.ContainsKey($old))
+			{
+				Add-Issue Error 'R3-重复旧名' $old '旧名已登记' $at
+			}
+			$redirects[$old] = $true
+			$edges.Add([pscustomobject]@{ Old = $old; Target = $new; Location = $at })
+		}
 	}
-
-	return $normalized
+	foreach ($record in $edges)
+	{
+		if ($redirects.ContainsKey($record.Target))
+		{
+			Add-Issue Error 'R4-重定向链' $record.Old '请直接指向最终名称' $record.Location
+		}
+	}
 }
 
 # ---------------------------------------------------------------- 参数校验
 
 if (-not (Test-Path -LiteralPath $ProjectRoot -PathType Container))
 {
-	Write-Error "ProjectRoot 不存在或不是目录：$ProjectRoot"
+	Write-Error -ErrorAction Continue "ProjectRoot 不存在或不是目录：$ProjectRoot"
 	exit 2
 }
 
@@ -170,6 +163,8 @@ if (Test-Path -LiteralPath $TagsDir)
 		Where-Object { -not (Test-ExcludedPath $_.FullName) } |
 		ForEach-Object { $IniFiles.Add($_.FullName) }
 }
+
+Test-Redirects -Paths $IniFiles.ToArray() -DefaultPath $DefaultIni
 
 foreach ($iniFile in $IniFiles)
 {
@@ -274,6 +269,7 @@ if (-not $SkipNativeScan)
 		foreach ($line in (Get-Content -LiteralPath $codeFile -Encoding UTF8))
 		{
 			$lineNumber++
+			if ($line -match '^\s*(//|/\*|\*)') { continue }
 			$relative = Get-RelativePath $ProjectRoot $codeFile
 
 			if ($extension -eq '.h')
@@ -323,7 +319,7 @@ if (-not $SkipNativeScan)
 
 # ---------------------------------------------------------------- 检查
 
-if ($TagRecords.Count -eq 0)
+if ($TagRecords.Count -eq 0 -and $script:Issues.Count -eq 0)
 {
 	Write-Warning '未采集到任何 gameplay tag 声明。检查 ProjectRoot 是否正确。'
 	exit 2
@@ -364,6 +360,10 @@ foreach ($record in $TagRecords)
 			Add-Issue Error 'D2-段内下划线' $tag "段 $($i + 1) '$segment' 含下划线（应 PascalCase，且下划线会破坏常量名逐段反推）" $location
 		}
 
+		if ($segment -cnotmatch '^[A-Z][A-Za-z0-9]*$')
+		{
+			Add-Issue Error 'D8-段命名' $tag "段 $($i + 1) 应以大写 ASCII 字母开头且仅含字母数字" $location
+		}
 		if ($segment -match '[^\x20-\x7E]')
 		{
 			Add-Issue Error 'D3-非ASCII' $tag "段 $($i + 1) '$segment' 含非 ASCII 字符" $location
@@ -376,7 +376,7 @@ foreach ($record in $TagRecords)
 	}
 
 	# 6 根段（多根清单优先；单根前缀作简写）
-	if ($segments.Count -gt 1)
+	if ($segments.Count -ge 1)
 	{
 		if ($Roots.Count -gt 0)
 		{
@@ -399,12 +399,7 @@ foreach ($record in $TagRecords)
 	{
 		$segment = $segments[$i]
 
-		if ($ForbiddenSegments -notcontains $segment)
-		{
-			continue
-		}
-
-		if ($i -eq 1 -and $segment -eq $ProbeDomain)
+		if ($ForbiddenSegments -notcontains $segment -and $segment -ne $ProbeDomain)
 		{
 			continue
 		}
@@ -437,7 +432,8 @@ foreach ($record in $TagRecords)
 	# 11 常量名与 tag 文本不逐段对应
 	if ($record.Source -eq 'native' -and -not [string]::IsNullOrEmpty($record.ConstantName))
 	{
-		if ((Get-NormalizedTagToken $record.ConstantName) -ne (Get-NormalizedTagToken $tag))
+		$expectedName = $tag.Replace('.', '_')
+		if ($record.ConstantName -cnotin @($expectedName, "Tag_$expectedName", "TAG_$expectedName"))
 		{
 			Add-Issue Warning 'A3-常量名不对应' $tag "常量名 '$($record.ConstantName)' 与 tag 文本不逐段对应（点→下划线）" $location
 		}

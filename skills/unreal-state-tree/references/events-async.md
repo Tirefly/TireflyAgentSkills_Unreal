@@ -1,34 +1,15 @@
 # StateTree 事件、委托与异步通知全集（UE 5.8）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
-- **两套并行唤醒/通知通道**：事件（`FStateTreeEventQueue`，Tag 广播、队列延迟消费）与委托（`FStateTreeDelegateDispatcher`/`FStateTreeDelegateListener`，编辑器绑定、`BroadcastDelegate` 同步回调）。
-- 事件队列上限 `MaxActiveEvents=64`，满时**丢弃新事件**并打 Error 日志（StateTreeEvents.cpp L45-49）；事件只在一次"转换处理阶段"（`TriggerTransitions`）内存活，阶段末 `ClearEventsForCurrentTransitionProcessingPhase` 清除非 pending 事件。
-- `SendEvent` 仅入队 + `ScheduleNextTick(ETickReason::Event)` 唤醒宿主；消费只发生在 `TriggerTransitions` 的 OnEvent 匹配（`DoesEventMatchDesc`）与任务 `ForEachEvent`；`bConsumeEventOnSelect` 默认 true。
 - **异步模型**：`MakeWeakExecutionContext()` 抓 FrameID/StateID/NodeIndex 弱引用 [UE 5.6+]，回调线程 `MakeStrongExecutionContext()` 升级为栈上强引用并对 `FStateTreeInstanceStorage` 加 MRSW 读/写访问；`FinishTask`/`RequestTransition`/`BroadcastDelegate` 在 tick 外调用时**缓冲到下帧**。
-- `GetNextScheduledTick()` 按固定优先级合并全部唤醒源（Forced/任务/请求/转换请求/事件/完成态/延迟转换/自定义率），产出 Sleep/EveryFrame/NextFrame/自定义间隔；经 `FStateTreeExecutionExtension::ScheduleNextTick` 唤醒宿主。
-- **通知全集**：§6 主表收录 **58 个通知点**（树内委托 4 + 事件 5 + 节点生命周期 9 + 宿主 5 + 编辑器/Trace 12 + 模块内部 7 + 调试 16）。
 - **多线程真相**：事件/委托/异步相关自动化测试全部为单线程 InstantTest，真实多线程无自动化覆盖——"线程安全用户负责"仅由头文件注释 + MRSW 探测器背书（§9）。
-
-## 目录
-
-1. 事件队列全语义（FStateTreeEventQueue）
-2. 异步上下文：Weak → Strong 与线程约定
-3. 调度：GetNextScheduledTick 优先级链与请求合并
-4. FStateTreeExecutionExtension：宿主扩展点（四钩子）
-5. FTaskCompletionDispatcher：任务完成分发
-6. 通知点全集主表（58 个）
-7. 分类语义补充
-8. 弃用 API 清单
-9. 测试佐证与多线程盲区
-10. 注意事项与坑
-11. 开放问题
 
 ## 0. 证据与引用约定
 
-- 源码根：`E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule`，下文引用缩写为 `文件名 L行号`；GameplayStateTreeModule 位于 `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule`。
+- 源码根：`[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule`，下文引用缩写为 `文件名 L行号`；GameplayStateTreeModule 位于 `[EngineRoot]\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule`。
 - 证据标注：【源码】= 本机 5.8 源码直接证实；【推断】= 由证据合理推断。
 - 分工边界：Tick 阶段骨架（Start/Tick/Stop 主流程、状态选择、转换应用）→ runtime-execution.md；宿主如何响应调度 → integrations.md；组件层委托详情 → gameplay-state-tree.md（本文档 §6 主表是通知全集的索引）。
 

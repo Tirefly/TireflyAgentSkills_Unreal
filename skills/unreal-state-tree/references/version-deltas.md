@@ -1,30 +1,16 @@
 # Unreal StateTree 版本差异权威文档（version-deltas）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
 - 本文件是 unreal-state-tree 技能唯一的版本差异权威文档；引擎升级时**优先更新本文件**，再全局修订其他 references 的行内版本标记。
 - 三波结构性大改（依据全插件约 150 处 UE_DEPRECATED 扫描，00-overview.md §7）：**UE 5.6** 执行身份体系重构（FrameID/StateID、TaskIndex、TasksCompletionStatus）；**UE 5.7** 编译与状态选择重构（`UE::StateTree::Compiler::FCompilerManager`、`FSelectStateResult`、Trace API 收编）；**UE 5.8** 去 AIModule 化 + 异步取值换代（`UE::StateTree::EComparisonOperator`、StrongExecutionContext、POD 宏）。
 - GameplayStateTreeModule（组件层）5.6~5.8 自身零新弃用（仅 5.1/5.4 旧标记），破坏性变化全部经 StateTreeModule 核心传导【07-gameplay-state-tree.md §7】。
-- 升级到 >5.8：先按 §6「升级检查清单」逐锚点核对新版源码 → 更新本文件 → 全局 grep 各 references 行内标记修订（流程见 §1.1）。
-- 引入版本未证实的条目一律照报告标注「未证实」，汇总在 §7 开放问题。
-
-## 目录
-
-1. 如何使用本文件
-2. 更早背景（≤5.5）
-3. UE 5.6 变化
-4. UE 5.7 变化
-5. UE 5.8 变化
-6. 升级检查清单
-7. 开放问题
-
----
 
 ## 1. 如何使用本文件
 
-**证据路径约定**：下文源码证据省略公共前缀 `E:\UnrealEngine\UE_5.8\`；模块缩写 RM=`Engine\Plugins\Runtime\StateTree\Source\StateTreeModule`、EM=`...\Source\StateTreeEditorModule`、DV=`...\Source\StateTreeDeveloper`、GS=`Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule`。报告证据写法 `NN-xxx.md §n`（位于 `C:\Users\TireflyPC\.agents\tmp\state-tree-research\`）。
+**证据路径约定**：下文源码证据省略公共前缀 `[EngineRoot]\`；模块缩写 RM=`Engine\Plugins\Runtime\StateTree\Source\StateTreeModule`、EM=`...\Source\StateTreeEditorModule`、DV=`...\Source\StateTreeDeveloper`、GS=`Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule`。报告证据写法 `NN-xxx.md §n`（位于 `~/.agents/tmp/state-tree-research\`）。
 
 ### 1.1 升级引擎时的更新流程（>5.8 时执行）
 
@@ -275,7 +261,7 @@
 
 ## 6. 升级检查清单（升级到 >5.8 时逐项核对）
 
-对照新版源码逐项核实下表锚点；全部核实后再更新本文档各节与行内标记。路径相对 `E:\UnrealEngine\UE_5.8\`（行号为 5.8.0 基线）。
+对照新版源码逐项核实下表锚点；全部核实后再更新本文档各节与行内标记。路径相对 `[EngineRoot]\`（行号为 5.8.0 基线）。
 
 | # | 核对锚点（API/文件/宏） | 5.8 基线位置 | 核对内容 |
 |---|---|---|---|

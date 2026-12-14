@@ -1,17 +1,5 @@
 # Overview And Layout
 
-## 目录
-
-- UnrealSharp 的通用前提
-- 插件根目录与关键配置
-- Source 模块地图
-- Managed 侧目录地图
-- Build 侧目录地图（Automation 命令）
-- Script / glue / Binaries 的关系
-- 高价值本地入口
-
-> 路径一律按“相对当前工作区”解析。Skill 本体住在 `~/.agents/skills/` 下，与工程目录没有稳定相对关系，故不提供相对链接。
-
 ## UnrealSharp 的通用前提
 
 官方 README 和 Quickstart 的共识：
@@ -177,16 +165,4 @@ UHT 生成物：
 - 运行期输出落在 `Binaries/Managed/net10.0/`
 - 装配加载顺序文件为 `GlueCode.LoadOrder.json` 与 `UserCode.LoadOrder.json`（见 `02`）。
 
-## 高价值本地入口
-
-如果只允许看少量文件，优先看这些：
-
-- `Plugins/UnrealSharp/README.md`
-- `Plugins/UnrealSharp/UnrealSharp.uplugin`
-- `Plugins/UnrealSharp/UnrealSharp.Shared.props`
-- `Plugins/UnrealSharp/Managed/global.json`
-- `Plugins/UnrealSharp/Source/UnrealSharpManagedGlue/Program.cs`（UHT 导出器入口）
-- `Plugins/UnrealSharp/Source/UnrealSharpManagedGlue/ModuleFactory.cs`（模块与 glue 工程同步）
-- `Plugins/UnrealSharp/Build/Scripts/BuildCommands/`（构建命令集合）
-- `Plugins/UnrealSharp/Source/UnrealSharpUtilities/Private/CSBuildUtilties.cpp`（C++ 侧如何调起构建）
-- `Plugins/UnrealSharp/Source/UnrealSharpCore/Private/UnrealSharpCore.cpp`（启动链路）
+模块入口见 [本地路径总表](06-official-links-and-local-entrypoints.md)。

@@ -1,36 +1,14 @@
 # StateTree 内置节点参考：节点基类契约 · 内置节点逐个 · Blueprint 包装 · FinishTask 范式
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
-- 节点体系 = `FStateTreeNodeBase`（实例数据别名 + Link/Compile/描述契约）+ 5 个领域基类：`FStateTreeConditionBase`、`FStateTreeConsiderationBase`（实验特性）、`FStateTreeEvaluatorBase`、`FStateTreeTaskBase`（11 个行为位）、`FStateTreePropertyFunctionBase`；各域另有空壳 `FStateTree*CommonBase`，作为 Schema 可安全批量收录的命名空间。
-- 运行时统一节奏：**复制输入绑定 → 调虚函数 → 复制输出绑定**；每帧主循环 TickPrelude → Evaluators/GlobalTasks → Tasks（+StateCompleted）→ TriggerTransitions（≤5 轮 ExitState→EnterState→StateCompleted）→ TickPostlude。
-- 遍历方向：`EnterState` 正向（条件先于任务）；`ExitState`/`StateCompleted` 反向（任务先于条件）。
-- 内置节点 **39 个类**：14 Condition + 3 Consideration + 3 Task + 19 PropertyFunction。PropertyFunction 头文件全部在 `Private\PropertyFunctions\`，`FStateTreeDelayTask`/`FStateTreeDebugTextTask` 头文件在 `Private\Tasks\`（布局例外）。调研报告 TL;DR 的"26（7 条件 + 13 函数）"口径漏计 4 个 Tag 条件、3 个 Object 条件与 6 个 Int 函数（已对 5.8 源码只读清点修正，见 §1.3）。
-- Blueprint 双类机制：`UStateTree*BlueprintBase`（UCLASS，蓝图继承）+ `FStateTreeBlueprint*Wrapper`（运行时 USTRUCT 包装）；任务行为位经 `TaskFlags` 位掩码桥接；蓝图事件检测依赖 AIModule `BlueprintNodeHelpers::HasBlueprintFunction`。
-- Blueprint Task 现行范式：**无返回值**事件 `ReceiveLatentEnterState`/`ReceiveLatentTick` + `FinishTask(bool bSucceeded)`；异步完成走 `GetWeakExecutionContext()`；`ExitState` 自动清 Latent Actions 与 Timer。
 - **[5.8 变更]**：3 个数值比较条件 `EGenericAICheck` → `UE::StateTree::EComparisonOperator`；Evaluator 调试 `AppendDebugInfoString` → `GetDebugInfo(const FStateTreeReadOnlyExecutionContext&)`；`AITypes.h` include 弃用包裹；POD 实例数据宏换代。
-- 自定义节点操作步骤 → `customization-guide.md`（本篇只写契约与行为）；实例数据/评估作用域内存 → `instance-data.md`；绑定机制 → `property-bindings.md`。
-
-## 目录
-
-1. 节点体系总览（类层次 / 源码地图 / 计数口径）
-2. `FStateTreeNodeBase` 公共契约
-3. 领域基类完整契约（Condition / Consideration / Evaluator / Task 与行为位 / PropertyFunction / 调用时序）
-4. 内置节点逐个（14 Conditions / 3 Considerations / 3 Tasks / 19 PropertyFunctions）
-5. Blueprint 双类包装机制（公共面 / Wrapper / TaskFlags 桥 / AIModule 依赖）
-6. FinishTask 现行范式（同步/异步双路径 / 蓝图任务要点）
-7. 弃用 API 单列表
-8. 5.6→5.8 签名变迁表（含任务书猜测 API 的实际对应物）
-9. 常见坑清单
-10. 开放问题
-
----
 
 ## 1. 节点体系总览
 
-证据与路径约定：下文【源码:路径:行号】相对源码根 `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\`；行为佐证测试位于 `...\Source\StateTreeTestSuite\`（12 号测试报告）。调用点证据集中来自 `Private\StateTreeExecutionContext.cpp`（8374 行）与 `Private\StateTree.cpp`。
+证据与路径约定：下文【源码:路径:行号】相对源码根 `[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\`；行为佐证测试位于 `...\Source\StateTreeTestSuite\`（12 号测试报告）。调用点证据集中来自 `Private\StateTreeExecutionContext.cpp`（8374 行）与 `Private\StateTree.cpp`。
 
 ### 1.1 类层次
 
@@ -303,7 +281,7 @@ TickPostlude（L1791-1810：Phase=Unset → 处理 Deferred Stop → Stop()）
 
 ### 5.4 AIModule 依赖
 
-- 蓝图事件检测用 `BlueprintNodeHelpers::HasBlueprintFunction`（`E:\UnrealEngine\UE_5.8\Engine\Source\Runtime\AIModule\Public\BlueprintNodeHelpers.h` L35-40）——这是 StateTreeModule.Build.cs 公开依赖 AIModule 的直接原因之一（Build.cs @TODO：AITypes.h 弃用后移为 Private）。
+- 蓝图事件检测用 `BlueprintNodeHelpers::HasBlueprintFunction`（`[EngineRoot]\Engine\Source\Runtime\AIModule\Public\BlueprintNodeHelpers.h` L35-40）——这是 StateTreeModule.Build.cs 公开依赖 AIModule 的直接原因之一（Build.cs @TODO：AITypes.h 弃用后移为 Private）。
 - **[5.8 变更]** `StateTreeCommonConditions.h`/`StateTreeConditionHelpers.h` 对 `AITypes.h` 的 include 用 `#if UE_ENABLE_INCLUDE_ORDER_DEPRECATED_IN_5_8` 包裹——5.8 起这些头不再隐式给出 `EGenericAICheck`。
 
 ---

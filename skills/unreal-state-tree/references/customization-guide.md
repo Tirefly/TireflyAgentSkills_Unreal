@@ -1,37 +1,12 @@
 # UE 5.8 StateTree 自定义扩展路线图（customization-guide）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
-- 本文是「想自定义 X」的入口枢纽：12 类扩展各给 何时用 / 步骤 / 现行 API 锚点 / 详见；机制细节不在此复制，一律跳目标文档。
-- 节点五族（Task / Condition / Consideration / Evaluator / PropertyFunction）C++ 零注册可用（编辑器反射扫描五个基类 StaticStruct）；Blueprint 走 `UStateTree*BlueprintBase`。
-- Blueprint Task 现行范式 = 无返回值事件 `ReceiveLatentEnterState`/`ReceiveLatentTick` + `FinishTask` 节点；异步完成走 `FStateTreeWeakExecutionContext`（带返回值的旧事件与 `FStateTreePropertyRefExternalHandle` 已弃用，见 §14）。
-- `UStateTreeSchema` 决定节点/外部数据白名单、Context 声明与编辑器裁剪；宿主筛选资产靠 meta `Schema` 或 `IStateTreeSchemaProvider`。
-- 组件宿主扩展点 = `GetSchema` / `HasValidStateTreeReference` / `SetContextRequirements` / `CollectExternalData`；ContextDataDescs 槽位 GUID 发布后不可更改。
 - 外部数据三路线：复用内置收集（零代码）/ override `CollectExternalData` / 新 Context 对象（§9）。
-- Parameters 走 `FStateTreeReference::GetGlobalParameters` → `FStartParameters::InitialGlobalParameters`；PropertyRef 异步取值用 `MakeStrongExecutionContext`（§10）。
-- 编辑器定制入口：`RegisterCustomPropertyTypeLayout` / `SetDetailPropertyHandlers` / `UStateTreeEditorDataExtension` / `RegisterEditorSchemaClass`（§11）。
 
-源码根缩写（下文【源码:…】以其为前缀）：`ST` = `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule`；`GST` = `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule`；`STE` = `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeEditorModule`。
-
-## 目录
-
-1. 通用前置（节点五族共享）
-2. 自定义 Task（C++ / Blueprint 双路径）
-3. 自定义 Condition
-4. 自定义 Consideration
-5. 自定义 Evaluator（含 GlobalTask 对照）
-6. 自定义 PropertyFunction
-7. 自定义 Schema（白名单 / Context 声明 / UI 裁剪）
-8. 自定义 Component 宿主
-9. 自定义外部数据（三路线）
-10. Parameters 与 PropertyRef 使用要点
-11. 编辑器定制
-12. Trace / 调试扩展
-13. 自定义宿主（三路线取舍）
-14. 弃用 API 速查（自定义相关）
-15. 开放问题
+源码根缩写（下文【源码:…】以其为前缀）：`ST` = `[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule`；`GST` = `[EngineRoot]\Engine\Plugins\Runtime\GameplayStateTree\Source\GameplayStateTreeModule`；`STE` = `[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeEditorModule`。
 
 ## 1. 通用前置（节点五族共享）
 

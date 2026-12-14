@@ -1,42 +1,15 @@
 # StateTree 编辑器：编辑数据、编译管线与编辑器架构
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
-- 编辑数据三层：`UStateTree`（资产）→ `UStateTreeEditorData`（Schema + 根参数 + 全局节点 + EditorBindings + SubTrees）→ `UStateTreeState` 状态树；每个节点/条件/任务由 `FStateTreeEditorNode` 包装（3 个 FInstancedStruct + 确定性 ID）。
-- 编译是两段：`FStateTreeCompiler::CompilePublic`（PreCompile 清场 + CreateParameters）→ `CompileInternalImpl` 14 步序列（拷 Schema → 建状态/节点/转换/考量 → 五容器落盘 → `UStateTree::Link()` → ID 映射 → NotifyInternalPost）。
 - **[UE 5.7+]** `UE::StateTree::Compiler::FCompilerManager`（静态门面 + pimpl）：`QueueForCompilation` 同步编 Public 步、Internal 步经 `FTSTicker` 每帧一批；接管 PIE flush、cook、BP/UDS 重实例化 relink；编译前按资产间依赖递归排序。
-- dirty = `EDirtyStatus`（编辑数据变了什么）× `ECompileStatus`（编译/链接进度或失败）+ `bCompilationPending`（在队列中）+ 编辑器数据 CRC32 hash 兜底。
-- 编程面：`UStateTreeEditorData`/`UStateTreeState` Builder API + `UStateTreeEditingSubsystem::CompileStateTree` + `UStateTreeCompileAllCommandlet` 批量编译。
-- UI 是"一个 ViewModel 驱动多视图"：`FStateTreeViewModel` 按资产共享（`UStateTreeEditingSubsystem::FindOrAddViewModel`），9 个多播委托驱动 `SStateTreeView`/`SStateTreeOutliner`/Diff/Debugger；StateCentricView 为 Experimental（CVar 默认关）。
-- 绑定 UI 无专用面板：`FStateTreeBindingExtension` 经 `FStateTreeEditorModule::SetDetailPropertyHandlers`（公开静态 API）挂到任意 DetailsView，四类绑定 + 复制粘贴。
-- 蓝图边界：`UK2Node_MakeStateTreeReference` 动态参数引脚 + `UStateTreeFunctionLibrary` 4 函数；BP 可写节点（4 个 BlueprintBase 基类），**不能直接执行 StateTree**。
 - Diff 有（结构/绑定/Details 三层）、Merge 无、Find 仅资产内；`FStandaloneStateTreeEditorHost` 是编辑器内 host 抽象（`IStateTreeEditorHost`），不是"编辑器外运行"。
-
-## 目录
-
-1. 阅读约定与模块边界
-2. 编辑数据三层模型
-3. 两段编译（FStateTreeCompiler）
-4. FCompilerManager 编译队列 **[UE 5.7+]**
-5. dirty 状态机
-6. FStateTreeCompilerLog
-7. 编辑器 Compile 链路与编程面
-8. StateTree.Compiler CVar 全表
-9. 弃用 API 单列
-10. 编辑器 UI 架构（ViewModel）
-11. 绑定 UI
-12. 蓝图边界
-13. Diff / Merge / Find
-14. 编辑宿主与"编辑器外调试"正名
-15. 编辑器扩展点清单
-16. 注意事项与坑
-17. 开放问题
 
 ## 1. 阅读约定与模块边界
 
-- 路径缩写：**EM** = `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeEditorModule`；**RM** = 同插件下 `Source\StateTreeModule`。证据标注 `【源码 EM\...】`= 本机 5.8 源码直接证实；`【推断】`= 合理推断。
+- 路径缩写：**EM** = `[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeEditorModule`；**RM** = 同插件下 `Source\StateTreeModule`。证据标注 `【源码 EM\...】`= 本机 5.8 源码直接证实；`【推断】`= 合理推断。
 - 分工边界：绑定**运行时**语义 → property-bindings.md；CustomVersion 序列化契约 → assets-types.md；编辑器扩展**操作步骤** → customization-guide.md（本文只讲机制）；编辑器外调试/Trace → debugging-trace.md；运行宿主组件 → gameplay-state-tree.md。
 
 ## 2. 编辑数据三层模型

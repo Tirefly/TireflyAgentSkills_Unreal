@@ -1,16 +1,5 @@
 # Project And Plugin Creation
 
-## 目录
-
-- 官方创建流程
-- 通用路径约定
-- 编辑器内创建入口
-- GenerateProject 的参数语义
-- 创建插件 C# 项目
-- 创建后会看到什么
-
-> 路径一律按“相对当前工作区”解析。
-
 ## 官方创建流程
 
 官方 Quickstart 的推荐路径是：

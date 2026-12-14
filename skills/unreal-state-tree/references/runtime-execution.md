@@ -1,37 +1,17 @@
 # UE 5.8 StateTree 运行时执行模型（runtime-execution）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
 - 5.8 执行模型是三层上下文：`FStateTreeReadOnlyExecutionContext`（只读，可多实例并存）→ `FStateTreeMinimalExecutionContext`（+`SendEvent`/调度请求）→ `FStateTreeExecutionContext`（Start/Tick/Stop/状态选择/转换）；运行状态全部存于 `FStateTreeInstanceStorage`（布局见 [instance-data.md](instance-data.md)）。
 - `FStateTreeExecutionContext::Start(FStartParameters)` **[UE 5.8+]**：注入全局参数/`FStateTreeExecutionExtension`/共享事件队列/随机种子/启动状态 Tag 覆盖 → InitFrame → StartGlobals → `SelectState` → `EnterState`；Start 期间全局评估器被立即 Tick 一次（DeltaTime=0）。
-- `FStateTreeExecutionContext::Tick` 四阶段：`TickPrelude` → 阶段A `TickUpdateTasksInternal`（延迟转换倒计时+任务 Tick）→ 阶段B `TickTriggerTransitionsInternal`（最多 **5 轮**「TriggerTransitions→ExitState→EnterState→StateCompleted」重规划）→ `TickPostlude`（补做延迟 Stop）。
-- 转换请求：转换处理阶段内（`FAllowDirectTransitionsScope`）直接执行；阶段外只缓冲进 Storage（上限 32），下一轮 TriggerTransitions 开头处理；延迟转换以 `FStateTreeTransitionDelayedState` 挂 `Exec.DelayedTransitions`。
-- 状态选择 `FStateTreeExecutionContext::SelectState` 递归展开 + `EStateTreeStateSelectionBehavior` 分派；Utility 评分用括号栈机（And=Min / Or=Max / Multiply / Copy），最终 `Score = StateWeight * Values[0]`。
 - 重入防护真相：`FStateTreeExecutionState::CurrentPhase` 仅 **StartTree/StopTree/TickStateTree/Unset** 四值参与判定，枚举其余值只是 Trace 调试标签；相位内调 Stop 一律延迟到相位边界。
-- 并行子树 `FStateTreeRunParallelStateTreeTask` 用分片 API `TickUpdateTasks`/`TickTriggerTransitions` 在主树对应相位内驱动子树，并与主树共享事件队列。
-
-## 目录
-
-1. [证据路径约定](#0-证据路径约定)
-2. [执行上下文三层模型](#1-执行上下文三层模型)
-3. [Start(FStartParameters) 全流程](#2-startfstartparameters-全流程)
-4. [Tick 四阶段与阶段时序](#3-tick-四阶段与阶段时序)
-5. [状态选择 SelectState 与 Considerations 评分](#4-状态选择-selectstate-与-considerations-评分)
-6. [转换请求与延迟转换](#5-转换请求与延迟转换)
-7. [RAII Scope 体系](#6-raii-scope-体系)
-8. [重入防护（CurrentPhase）](#7-重入防护currentphase)
-9. [Stop 流程与延迟停止](#8-stop-流程与延迟停止)
-10. [并行子树（FStateTreeRunParallelStateTreeTask）](#9-并行子树fstatetreerunparallelstatetreetask)
-11. [执行相关 CVar 开关](#10-执行相关-cvar-开关)
-12. [执行层弃用 API](#11-执行层弃用-api)
-13. [开放问题](#12-开放问题)
 
 ## 0. 证据路径约定
 
-- 证据均出自本机 5.8 引擎源码，引用格式为 `文件相对路径 L行号`，相对根：`E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\`（下文简称"模块根"）。
-- 行为佐证引用调研报告 12-tests.md（`C:\Users\TireflyPC\.agents\tmp\state-tree-research\12-tests.md`）的结论表述，不复制其断言表。
+- 证据均出自本机 5.8 引擎源码，引用格式为 `文件相对路径 L行号`，相对根：`[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\StateTreeModule\`（下文简称"模块根"）。
+- 行为佐证引用调研报告 12-tests.md（`~/.agents/tmp/state-tree-research\12-tests.md`）的结论表述，不复制其断言表。
 - 分工边界（本文档只链接不展开）：事件队列/委托/ScheduledTick 优先级链/Weak-Strong 异步上下文 → [events-async.md](events-async.md)；InstanceData 内存布局与并发探测器 → [instance-data.md](instance-data.md)；Linked Tree/Reference/Overrides 资产机制 → [assets-types.md](assets-types.md)；组件宿主封装 → [gameplay-state-tree.md](gameplay-state-tree.md)。
 
 ## 1. 执行上下文三层模型

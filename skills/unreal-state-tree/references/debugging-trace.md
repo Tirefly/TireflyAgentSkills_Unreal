@@ -1,38 +1,13 @@
 # StateTree 调试与 Trace（Debugging / Trace / RewindDebugger）
 
-> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800) · 版本标记约定：**[UE 5.x+]**=该版本新增，**[仅 <5.x]**=已移除/旧行为，**[5.8 变更]**=本版变更；现行 API 判定标准=声明无 UE_DEPRECATED 标记。
+> 版本基线：UE 5.8.0 (Release-5.8, CL 55116800)
 
-## TL;DR
+## 阅读提示
 
-- 架构一句话：**Trace 当录制带、Rewind Debugger 当播放器**——运行时经 `StateTreeDebugChannel` 写 12 类 Trace 事件，`FStateTreeTraceAnalyzer`/`FStateTreeTraceProvider` 分析回放，`FStateTreeDebugger`（`FTickableGameObject`）增量读 Timeline 重建 `FInstanceEventCollection`。
-- 分析器/Provider/UI 全部编译在 StateTreeModule（`WITH_STATETREE_TRACE_DEBUGGER` 域），**TraceInsights 对 StateTree 引用为 0**——不打开 Unreal Insights 也能调试。
-- 断点为**每资产**粒度（状态进入/退出 + 任务 + 转换）；两级步进（帧级 / 活动状态变化级）；Scrub 任意时间点；优先复用 RewindDebugger 的 analysis session 做实时跟随。
-- 对接 RewindDebugger 靠三个 ModularFeature 扩展点：录制 `IRewindDebuggerRuntimeExtension`（StateTreeDeveloper）、scrub 同步 `IRewindDebuggerExtension`（StateTreeEditorModule）、每实例轨道 `IRewindDebuggerTrackCreator`（TargetType=`FStateTreeInstanceData`）。
-- 4 个编译开关：`WITH_STATETREE_TRACE` / `WITH_STATETREE_TRACE_DEBUGGER` / `WITH_STATETREE_DEBUG` / `UE_WITH_STATETREE_CRASHREPORTER`；配置能力矩阵见 §2，Shipping/Test 下调试宏几乎全为空。
 - 轻量层 `WITH_STATETREE_DEBUG`（Debug/Development）：`UE::StateTree::Debug` 16 个节点调试委托 + RuntimeValidation（5 组 CVar 校验）+ CrashReporter 崩溃上下文注入。
 - **[5.8 变更]** 录制钩子从 `IRewindDebuggerExtension` 迁到 `IRewindDebuggerRuntimeExtension`；UEFN/Shipping Editor 明确支持录制。5.7 已把 11 个 `Output*` Trace API 收编为"传执行上下文指针"签名（旧重载在 5.8 函数体已清空）。
-- 编辑器 Debugger 标签页的视图实现细节见本文档 §8/§9（StateTreeDeveloper 共用控件与调试 UI 文件清单）；editor.md 仅含 tab 注册入口；执行阶段语义详见 **runtime-execution.md**。
 
-## 目录
-
-1. [架构总览与模块归属](#1-架构总览与模块归属)
-2. [编译开关与配置能力矩阵](#2-编译开关与配置能力矩阵)
-3. [运行时写入链路](#3-运行时写入链路)
-4. [Trace 分析层 Analyzer 与 Provider](#4-trace-分析层-analyzer-与-provider)
-5. [FStateTreeDebugger 调试会话](#5-fstatetreedebugger-调试会话)
-6. [RewindDebugger 三扩展点](#6-rewinddebugger-三扩展点)
-7. [轻量调试层 RuntimeValidation 与 CrashReporter](#7-轻量调试层-runtimevalidation-与-crashreporter)
-8. [StateTreeDeveloper 模块职责](#8-statetreedeveloper-模块职责)
-9. [编辑器调试入口](#9-编辑器调试入口)
-10. [开发者扩展工作流](#10-开发者扩展工作流)
-11. [注意事项与坑](#11-注意事项与坑)
-12. [版本敏感点](#12-版本敏感点)
-13. [弃用 API 列表](#13-弃用-api-列表)
-14. [开放问题](#开放问题)
-
-> **引用路径约定**：`【…】`内为证据路径+行号；StateTree 插件源码省略根 `E:\UnrealEngine\UE_5.8\Engine\Plugins\Runtime\StateTree\Source\`，引擎本体文件写全路径。证据分级沿用调研报告：【源码】=本机 5.8 源码直接证实；【推断】=由证据合理推断；【未证实】=无本地证据。本模块调研报告：`~/.agents/tmp/state-tree-research/10-debugging-trace.md`。
-
----
+> **引用路径约定**：`【…】`内为证据路径+行号；StateTree 插件源码省略根 `[EngineRoot]\Engine\Plugins\Runtime\StateTree\Source\`，引擎本体文件写全路径。证据分级沿用调研报告：【源码】=本机 5.8 源码直接证实；【推断】=由证据合理推断；【未证实】=无本地证据。本模块调研报告：`~/.agents/tmp/state-tree-research/10-debugging-trace.md`。
 
 ## 1. 架构总览与模块归属
 
