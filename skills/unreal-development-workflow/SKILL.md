@@ -1,60 +1,18 @@
 ---
 name: unreal-development-workflow
-description: Unreal 项目开发的执行哲学、验证纪律与框架边界判据（Tirefly 用户规范）。任何 Unreal 玩法/系统/插件/编辑器工具/UnrealSharp 开发任务开始时使用：默认禁止 TDD，直接实现加编译/构建验证，编辑器自动化不可用时标注人工验证点，不因流程需求发明自动化测试。**★ 硬禁令：除 AutomationTest 与 CommandletTest 外，任何测试 MUST NOT 用无头执行（`UnrealEditor-Cmd -game/-unattended/-nullrhi/-ExecCmds` 一律禁止），要测就 PIE 测**（headless 测试 / 无头跑测 / 命令行跑验收 / 无头取读数 / headless test / PIE acceptance）。设计或审查可复用插件/框架的 API、Def 字段、内置策略、默认值、宿主扩展点时亦 MUST 使用——承载四条边界判据（形状层/内容层分层、字段粒度检查点、取值归属优先于有无消费者、第三态「契约默认」双条件）与主判据"凡是需要宿主词汇的内置策略，框架一律不提供"，以及插件边界审计的产出要求（不许删名单）。framework boundary, plugin vs host, reusable plugin design, built-in strategy, default value, contract default, 框架零默认, 内置策略边界。
+description: 实现、审查或验收 Unreal 玩法、系统、插件、编辑器工具或 UnrealSharp 功能，判断是否允许无头执行，或划分复用框架与宿主边界时使用。Use when developing Unreal features, checking PIE acceptance and headless test eligibility, or reviewing reusable plugin APIs, built-in strategies and host defaults.
 ---
 
 # Unreal 开发工作流（Tirefly 规范）
 
-## 验证哲学（默认纪律）
+## 验证与 PIE 边界
 
-- Unreal 项目开发默认禁止 TDD：不使用 `test-driven-development` 技能、红绿重构循环、测试先行实现或 TDD 式规划；仅当用户明确请求该特定任务的测试时才添加。
-- 不要仅为满足通用 agent 工作流或 Superpowers 技能而添加自动化测试。
-- 规划 Unreal 工作、OpenSpec 任务或验证流程时，默认不设计自动化测试任务/流程步骤；用户明确提到自动化测试时才添加。
-- 复杂实时玩法：优先直接实现 + 编译/构建验证。
-- 编辑器自动化不可用时：明确标注人工验证点，不强行测试先行循环。
-- 自动化测试仅在用户明确要求、或既有项目已要求对进行中变更做特定测试更新时添加。
+- Unreal 禁用 TDD。以实现、编译与构建为主，仅在用户明确要求或项目已有规定要求本次更新时补相应自动化测试。
+- 除 `AutomationTest` 和 `CommandletTest` 两项例外，测试与验收都须在 PIE 执行。无头环境可能缺少真实世界、编辑器加载与资产装配，不能用来取过程读数。
+- 不得通过 `UnrealEditor-Cmd.exe -game`、`-unattended`、`-nullrhi`、`-ExecCmds` 等无头路径运行验收、探针、控制台命令、资产生成或预览，包含先跑一次再补 PIE 的做法。
+- 无法取得所需 PIE 证据时记录「PIE 未取」、原因和人工核验点，验收保持未完成。UBT 构建与纯静态检查可以独立进行。
 
-### ★ 无头执行绝对禁止——只有 PIE 能测（硬门禁，2026-10-24 用户立，推翻 2026-10-15 旧条款）
-
-> **条款（禁止式，不是提醒）**：**除了 `AutomationTest` 与 `CommandletTest` 这两类之外，
-> 任何测试都 MUST NOT 用无头方式执行。要测，就 PIE 测。**
->
-> - **MUST NOT** 用 `UnrealEditor-Cmd.exe -game` / `-unattended` / `-nullrhi` / `-ExecCmds` 之类跑任何验收、
->   探针、控制台命令、资产生成、预览打印；
-> - **MUST NOT** 为了"先拿个快读数"而跑无头——**没有"先跑无头再跑 PIE"这种顺序**（见下"本条款推翻什么"）；
-> - 唯一的两个例外是 **`AutomationTest` 框架**与 **`CommandletTest`**（`UCommandlet` 派生），
->   它们本就为无头设计，**不在此禁令范围内**；
-> - 无法跑 PIE（编辑器起不来 / MCP 断开 / 无 PIE 世界）时：**MUST 如实登记「PIE 未取」并写原因**，
->   该任务 **MUST NOT** 标记完成——**留痕不等于豁免，也不构成"那我改跑无头"的理由**。
-
-#### 本条款推翻什么（MUST 知道被推翻的旧文，否则会照着旧文再犯）
-
-| 2026-10-15 旧条款 | 2026-10-24 现行 |
-|---|---|
-| 标题「无头绿不构成验收」——**隐含允许**跑无头，只是"不算验收" | **禁止跑**：无头连"过程读数"都不允许产出 |
-| 「**顺序**：先跑无头（快、可脚本化、便于多轮复现），**再跑 PIE**」 | **该顺序已被删除**。无头不是"跑过但不算数"，是"不许跑" |
-| 「两者**都要**，不是二选一」 | **只要 PIE**。无头读数的价值被判定为小于它带来的误判风险 |
-| 「PIE 命令面：无头跑不了的那些命令 **MUST** 在 PIE 里补跑」 | 反转了：**全部**命令都在 PIE 里跑，不存在"无头跑得了的那部分" |
-
-**为什么旧条款不够**（实测教训，2026-10-24 本会话）：
-
-旧条款说"无头绿不算验收"，于是**"跑无头取个过程读数"看起来依然合规**——我就是在同一天、
-明知这条纪律存在的前提下，用 `UnrealEditor-Cmd -unattended -nullrhi -ExecCmds=Tgfs.Config.Preview`
-跑了配置 DA 的预览与落盘，并把它的读数当成结论写进了设计文档。
-
-⇒ **"绿不算验收"留了一道口子，而模型会从这个口子里钻过去。** 判据必须是**禁止执行**，不是**降低效力**。
-
-#### 为什么必须禁止（不只是纪律偏好）
-
-两条路线的覆盖面差异是**双向**的，无头那侧通常是假绿灯：
-
-| 方向 | 形态 | 实测依据 |
-|---|---|---|
-| **只在 PIE 可见** | **命令在无头下根本不存在** | 2026-10-15 TCS `PLN-REFACTOR-1` Task 6：`Tcs.Test.State.Run` 是 `FAutoConsoleCommandWithWorldAndArgs`，无头没有 PIE 世界 ⇒ 整条命令不跑。它刚好抓住一处发现层回归（基线 **26/0** → 实测 **6/9**）⇒ **无头绿即收工 = 完整漏过** |
-| **只在编辑器可见** | **缺陷表现为"编辑器起不来"** | 同轮：Entity 词汇归一漏扫 LAC 的 C# 夹具（`Script/` 3 处旧方法名）⇒ 症状是编辑器启动时 UnrealSharp 构建失败。无头**不触发** UnrealSharp 构建 ⇒ **无头全绿，编辑器打不开** |
-| **内容装配状态** | **无头下资产发现常为 0 条** | `AssetRegistry` 不做编辑器级扫描 ⇒ 凡"内容已装载 / 表非空 / 恰好只有一个"这类**前提取自环境**的判据，无头侧必然不同且通常假绿（详见记忆卡 `MEM-20261010-01` 的五个机制面） |
-
-#### 那我的装置到底该怎么跑
+### 选择验证方式
 
 | 你要验证的 | 走哪条 |
 |---|---|
@@ -64,7 +22,7 @@ description: Unreal 项目开发的执行哲学、验证纪律与框架边界判
 | 编译 / 构建验证 | **不算测试**，UBT 编译照常（`unreal-cpp-compile`）；但仍 MUST NOT 顺手在编完后跑无头逻辑 |
 | 纯静态检查（grep / 自证脚本 / 文档校验） | 照常，不涉及 UE 进程 |
 
-> **怎么跑见 [references/pie-acceptance.md](references/pie-acceptance.md)**（MCP 驱动链路 + 五条实测约束 + 脚本骨架）；本节只管"为什么禁止无头、只能 PIE"。
+> 执行 PIE 时查 [验收方法](references/pie-acceptance.md)。
 
 ## 参考文档（references/）
 
@@ -75,7 +33,7 @@ description: Unreal 项目开发的执行哲学、验证纪律与框架边界判
 | 你要做的事 | 先读 |
 |---|---|
 | 要在编辑器里跑验收命令（PIE 路线） | [pie-acceptance.md](references/pie-acceptance.md) |
-| 判断"这条能不能用无头跑" | 本文「**无头执行绝对禁止**」节（答：除 AutomationTest / CommandletTest 外一律不能） |
+| 判断能否无头执行 | 本文「验证与 PIE 边界」 |
 | 经 MCP 改资产 / 读属性 | [pie-acceptance.md](references/pie-acceptance.md) §1（入参口径）+ §8（执行边界） |
 | 设计验收判据时，判断"这条 MCP 读不读得到" | [pie-acceptance.md](references/pie-acceptance.md) §8「取证面分流」 |
 
@@ -90,7 +48,7 @@ description: Unreal 项目开发的执行哲学、验证纪律与框架边界判
 
 > **适用**：设计或审查**可复用插件/框架**（要交付给多个宿主项目的那种），判定"某个字段/策略/默认值该不该由框架内置"。
 > **主判据（用户 2026-09-30 锐化）**：**凡是需要宿主词汇的内置策略，框架一律不提供。** 检查点 = **该策略/字段引用了什么词汇**——只引用框架自身契约（如"实体有位置"、"属性值是个数"）⇒ 可内置；引用宿主属性名 / Tag 词表 / 阵营关系 / 元素表 / 职业概念 ⇒ 归宿主。
-> **先例**：`Documents/combat-system-design/research/boundary-audit.md`（TCS 插件全量审计：违规清单 + 32 项"不许删名单"）。**该文件里的 32 项是删除禁令，清理前 MUST 先读。**
+> 涉及 TCS 插件清理时，先查 `Documents/combat-system-design/research/boundary-audit.md` 的 32 项禁删清单。这些项目禁止删除。找不到清单时保留相关内容并说明缺口。其他插件遵循各自保护清单。
 
 四条判据（缺任一条都会导致误判）：
 
@@ -154,7 +112,7 @@ $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Env
 ```
 
 > **⚠ 本节的 PATH 判据同样适用于 `UnrealEditor-Cmd`**（编译、`AutomationTest`、`CommandletTest` 仍可能用到它），
-> 但**逻辑验收 MUST NOT 走 `-Cmd` + `-ExecCmds`**——那是无头，已被「无头执行绝对禁止」条款封禁。
+> 逻辑验收遵守「验证与 PIE 边界」，不得用 -Cmd 与 -ExecCmds 取代 PIE。
 > 两者的区别：**编译/自动化测试/命令⾏工具链用它合法；跑玩法逻辑用它违规。**
 
 **同类判据（可外推）**：凡"**某个外部工具的探测逻辑读 PATH 或环境变量**"的场合，
@@ -221,12 +179,9 @@ $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Env
 - **非反射的纯 C++ 类型不能作 `UPROPERTY` ⇒ 若你为此"刻意不写 `UPROPERTY`"，那字段就是「假字段」（2026-10-09 TCS R6 Task 4 实证）**：`FTcsSourceHandle` 是裸 `struct`（无 `USTRUCT`），故 `USTRUCT(BlueprintType)` 里想放它**只能不写 `UPROPERTY`**（写了 UHT 报 `Unable to find 'class' … with name 'FTcsSourceHandle'`，本仓 2026-09-23 已踩过）。**但我当时只解决了"编译过"，没意识到后果**：不写 `UPROPERTY` 的成员**既不进细节面板、也不进资产序列化**，只活在内存里 ⇒ 它在 Def 型结构上是个**假字段**（看起来"定义自带这个值"，实际作者配不了、存档存不下）。**检测手法（比读头文件可靠）**：查 UHT 产物 `Intermediate/Build/<平台>/<目标>/Inc/<模块>/UHT/<类型>.gen.cpp` 里的 `NewProp_<字段名>_MetaData[]` 列表——**列出来的才是真反射字段**；头文件里"刻意未标注"的成员在产物中**完全不存在**（本轮实测：`FTcsNumericParamModifier` 反射属性 7 项，`NewProp_Source` 命中 **0**）。**判据**：一个 Def / 配置型类型上的字段 **MUST 是"作者可配 + 会被序列化"的**；若某值**因实例而异**（来源、归属、句柄、代际 id 这类），它**属实例不属 Def** ⇒ **过形参**，MUST NOT 住 Def 类型（`MakeFromDef(Row, Operand, InSource)` 的 `InSource` 就是这样：形参，不是字段）。**反面自检**：给某字段写注释解释"为何不是 `UPROPERTY`"时，先假定**这个字段本身不该存在**。
   - 同族机制：**引擎自己也有这个分层**——`FGameplayTagQuery` 这类"运行期算出来的字节流"是 `USTRUCT` 且属性标 `Category = Hidden`（可序列化、编辑器隐藏）；而**纯 C++ 值类型**则连序列化都没有。两者别混：前者"隐藏但存得下"，后者"根本存不下"。
 
-## 个人 Harness 纪律（本技能是 Unreal 任务的必经加载位，故在此复述）
+## 规范归属
 
-条款本体住 `~/.agents/AGENTS.md`「个人 Harness 工作流」，但**该文件不在会话自动注入路径上**（2026-09-16 实证：连续三度漏调 `harness-router`、漏做回答后判定）——故由本技能在场提醒：
-
-- **任何实质性任务开始时，先调用 `harness-router` 技能**，再探索文件或提出澄清问题；任务类型中途切换（如设计讨论 → Unreal 开发）需为新类型重跑。
-- **每次最终回答前做「回答后 TAH 判定」自检**：命中触发条件（产出交付物 / 失败后重试成功 / 用户纠正了 agent 判断 / 高影响决策 / 长任务将尽且存在未关闭检查点）→ 加载 `harness-retro` 并**用 `ask_user_question` 提议**（纯文本提议会被自动轮湮没）；同时检查检查点纪律（约每 5 轮实质交流或 `checkpoint: true` 边界）。未命中则静默跳过，不提及。
+按 `~/.agents/AGENTS.md` 判断何时需要上下文检索、检查点和复盘。当前用户指令优先于技能。
 - **记忆写入只走 `harness-retro` 门控**，绝不自动写卡；载体判据（2026-10-01 扩为三载体）：**引擎机制事实与跨模块通用原理**入本技能、**专属横切体系的规范与机制事实**入其专属技能（如 GameplayTag → `unreal-gameplay-tags`）、**美学/格式约定**入 `unreal-cpp-style`、**事件教训**入 TAH 卡（见 MEM-20260910-02）。判据一句话：**同一主题只允许一个载体，别的地方放指针。**
 
 ## 适用时机

@@ -1,7 +1,7 @@
 # PIE 验收：经 MCP 驱动编辑器取读数
 
 > **何时读本文**：需要**在编辑器里**跑验收命令（PIE 路线）时。
-> **不读本文的场合**："要不要跑 PIE / 为什么必须跑"属执行哲学，住 [SKILL.md](../SKILL.md) 的「**无头执行绝对禁止**」节——本文件**只讲怎么跑**，不复制那条判据。
+> **不读本文的场合**："要不要跑 PIE / 为什么必须跑"属执行哲学，住 [SKILL.md](../SKILL.md) 的「**验证与 PIE 边界**」节——本文件**只讲怎么跑**，不复制那条判据。
 > **⚠ 前置硬约束**：除 `AutomationTest` 与 `CommandletTest` 外，**任何测试 MUST NOT 走无头**。本文是**唯一**的验收执行路线。
 
 ## 0. 这条链路长什么样
@@ -189,6 +189,6 @@ MCP 的覆盖是**资产与属性级**的。**验收设计阶段 MUST 先做这�
 | 资产存在 / 属性值 / 依赖与引用 | ✅ | `ObjectTools` / `AssetTools` |
 | **数据校验**（`IsDataValid`） | ❌ **无入口** | ① 装置 C++ 断言；② **控制台 `py` 脚本**调 `EditorValidatorSubsystem`（该通道 `import unreal` **可用**，与 `ProgrammaticToolset` 的沙箱不同；需 `load_assets_for_validation=True`，且**一次只验一个资产**否则结果无法归因） |
 | 编译 | ❌ | UBT（`unreal-cpp-compile`）——**编译不算测试**，不涉及 PIE |
-| 自动化测试 | ❌ | `AutomationTestToolset`（存在，本项目未用）——按「无头执行绝对禁止」的**例外①**，这类可无头 |
+| 自动化测试 | ❌ | `AutomationTestToolset`（存在，本项目未用）——按「验证与 PIE 边界」的**例外①**，这类可无头 |
 
 **入参口径**见 §1 的表——两个工具集一个吃 `refPath` 对象、一个吃纯字符串路径，混用只会拿到**误导性**报错（"参数缺失"）。
